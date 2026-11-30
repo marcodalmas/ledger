@@ -9,7 +9,7 @@ import { Store } from './store.js';
 import { Sync } from './sync.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -991,7 +991,7 @@ function repSPRicl(el, p, pp) {
     <table class="rep"><tbody><tr class="head"><td colspan="3">Margini</td></tr>
       ${margin('Capitale circolante netto', s.ccn, o && o.ccn, 'Attivo corrente meno passività a breve termine')}
       ${margin('Margine di struttura', s.margineStruttura, o && o.margineStruttura, 'Patrimonio netto meno attivo non corrente')}
-      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Debiti finanziari meno liquidità e investimenti liquidabili (negativa = liquidità netta)')}
+      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e investimenti liquidabili meno debiti finanziari (negativa = debito netto)')}
     </tbody></table>
     ${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}.</p>` : ''}
     <p class="small muted">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;

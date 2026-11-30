@@ -504,7 +504,8 @@ export class Ledger {
       totCorr, totNonCorr, totAttivo: totCorr + totNonCorr, totBreve, totLungo, totPassivo: totBreve + totLungo,
       ccn: totCorr - totBreve,
       margineStruttura: sp.pn.totale - totNonCorr,
-      pfn: debitiFin - liquidita - invCorr,
+      pfn: liquidita + invCorr - debitiFin, // positiva = cassa netta, negativa = debito netto
+      invCorr,
       liquidita, quadra: sp.quadra,
     };
   }
@@ -528,21 +529,23 @@ export class Ledger {
     const pnAvg = avg(pnStart, s.pn.totale);
     const attStart = s0 ? s0.totAttivo : s.totAttivo;
     const attAvg = avg(attStart, s.totAttivo);
-    const cinEnd = s.pn.totale + s.pfn;
-    const cinStart = s0 ? s0.pn.totale + s0.pfn : cinEnd;
+    // Capitale investito netto = patrimonio netto + debito netto (= PN − PFN).
+    const debt = -s.pfn; // debito netto (positivo se ci sono più debiti che liquidità)
+    const cinEnd = s.pn.totale + debt;
+    const cinStart = s0 ? s0.pn.totale - s0.pfn : cinEnd;
     const cinAvg = avg(cinStart, cinEnd);
     const nopat = r.ebit + r.patr.total - r.imp.total;
     const debitiLordi = s.totPassivo;
     const kd = div(ann(r.oneri.total), debitiLordi);
-    const wE = s.pfn > 0 ? div(s.pn.totale, cinEnd) : 1;
-    const wD = s.pfn > 0 ? div(s.pfn, cinEnd) : 0;
+    const wE = debt > 0 ? div(s.pn.totale, cinEnd) : 1;
+    const wD = debt > 0 ? div(debt, cinEnd) : 0;
     const wacc = ke * (wE || 0) + (kd || 0) * (wD || 0);
     const eva = ann(nopat) - Math.round(wacc * cinAvg);
     const interestPaid = -cf.op.rows.filter((x) => x.acc && riclOf(x.acc) === 'FIN').reduce((t, x) => t + x.amount, 0);
     const fcff = cf.op.total + cf.inv.total + interestPaid;
     const capitale = cf.fin.rows.filter((x) => x.acc && x.acc.group === 'debiti_lungo' && x.amount < 0).reduce((t, x) => t - x.amount, 0);
     const servizio = capitale + r.oneri.total;
-    const pfnBreve = s.totBreve - s.liquidita - (s.corrente.filter((x) => x.acc.group === 'investimenti').reduce((t, x) => t + x.amount, 0));
+    const pfnBreve = s.liquidita + s.invCorr - s.totBreve;
     const investiti = this.accountsAll().filter((a) => a.type === 'asset' && (a.group === 'investimenti' || (['immobili', 'veicoli', 'beni'].includes(a.group) && areaOf(a) === 'patr')))
       .reduce((t, a) => t + this.balanceOf(a.id, to), 0);
     const fixed = r.costi.rows.filter((x) => (this.account(x.acc.id) || {}).fixed).reduce((t, x) => t + x.amount, 0);
@@ -564,7 +567,7 @@ export class Ledger {
         formula: '(EBIT + Gestione degli investimenti) annualizzati ÷ Totale attivo medio', parts: [E('EBIT', r.ebit), E('Gestione degli investimenti', r.patr.total), E('Somma annualizzata', ann(r.ebit + r.patr.total)), E('Totale attivo medio', attAvg)],
         meaning: 'Quanto rende l\'insieme di ciò che possiedi, prima di oneri finanziari e imposte. Casa e auto pesano sull\'attivo senza produrre ricavi.', note: A },
       { area: 'Redditività', key: 'roic', label: 'ROIC', value: div(ann(nopat), cinAvg), fmt: 'pct',
-        formula: 'NOPAT annualizzato ÷ Capitale investito netto medio', parts: [E('EBIT', r.ebit), E('+ Gestione degli investimenti', r.patr.total), E('− Imposte sul reddito', -r.imp.total), E('= NOPAT del periodo', nopat), E('NOPAT annualizzato', ann(nopat)), E('Capitale investito netto (PN + PFN) medio', cinAvg)],
+        formula: 'NOPAT annualizzato ÷ Capitale investito netto medio', parts: [E('EBIT', r.ebit), E('+ Gestione degli investimenti', r.patr.total), E('− Imposte sul reddito', -r.imp.total), E('= NOPAT del periodo', nopat), E('NOPAT annualizzato', ann(nopat)), E('Capitale investito netto (PN − PFN) medio', cinAvg)],
         meaning: 'Il rendimento di tutto il capitale impiegato, comunque finanziato (con mezzi propri o a debito). Le rettifiche di valore non realizzate sono escluse. Lo stipendio è già netto, quindi le imposte sono solo quelle pagate direttamente.', note: A },
       { area: 'Redditività', key: 'eva', label: 'EVA', value: eva / 100, fmt: 'eur',
         formula: 'NOPAT annualizzato − WACC × Capitale investito netto medio', parts: [E('NOPAT annualizzato', ann(nopat)), P('Costo del capitale proprio (Ke)', ke), P('Costo del debito (Kd = interessi ÷ debiti)', kd || 0), P('Peso del capitale proprio', wE || 0), P('Peso del debito netto', wD || 0), P('WACC', wacc), E('Capitale investito netto medio', cinAvg), E('Costo del capitale (WACC × capitale)', Math.round(wacc * cinAvg)), E('EVA', eva)],
@@ -577,16 +580,16 @@ export class Ledger {
         formula: 'Flusso della gestione corrente + Flusso degli investimenti + Interessi pagati', parts: [E('A. Flusso della gestione corrente', cf.op.total), E('B. Flusso degli investimenti', cf.inv.total), E('+ Interessi pagati', interestPaid), E('= FCFF del periodo', fcff)],
         meaning: 'La cassa generata nel periodo, dopo spese e investimenti e prima di pagare i debiti. È preso dal rendiconto finanziario.', good: (v) => v > 0, warn: (v) => v < 0 },
       { area: 'Cassa e debito', key: 'pfn', label: 'PFN', value: s.pfn / 100, fmt: 'eur',
-        formula: 'Debiti finanziari − Liquidità − Investimenti liquidabili', parts: [E('Passività a breve termine', s.totBreve), E('Passività a lungo termine', s.totLungo), E('− Liquidità', -s.liquidita), E('− Investimenti liquidabili', -(s.corrente.filter((x) => x.acc.group === 'investimenti').reduce((t, x) => t + x.amount, 0))), E('= PFN', s.pfn)],
-        meaning: 'L\'indebitamento netto. Se è negativa, hai più liquidità che debiti.' },
+        formula: 'Liquidità + Investimenti liquidabili − Debiti finanziari', parts: [E('Liquidità', s.liquidita), E('+ Investimenti liquidabili', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('− Passività a lungo termine', -s.totLungo), E('= PFN', s.pfn)],
+        meaning: 'Positiva: hai più liquidità che debiti (cassa netta). Negativa, tra parentesi: hai più debiti che liquidità (debito netto).', good: (v) => v >= 0 },
       { area: 'Cassa e debito', key: 'pfn_breve', label: 'PFN a breve', value: pfnBreve / 100, fmt: 'eur',
-        formula: 'Passività a breve termine − Liquidità − Investimenti liquidabili', parts: [E('Passività a breve termine', s.totBreve), E('− Liquidità', -s.liquidita), E('= PFN a breve', pfnBreve)],
-        meaning: 'Debiti da pagare entro 12 mesi, al netto della liquidità disponibile. Se è negativa, la liquidità li copre già tutti.', good: (v) => v <= 0, warn: (v) => v > 0 },
-      { area: 'Cassa e debito', key: 'pfn_fcff', label: 'PFN / FCFF', value: s.pfn <= 0 ? 0 : fcff > 0 ? div(s.pfn, ann(fcff)) : null, fmt: 'anni',
-        formula: 'PFN ÷ FCFF annualizzato', parts: [E('PFN', s.pfn), E('FCFF annualizzato', ann(fcff))],
-        meaning: 'In quanti anni la cassa libera estinguerebbe l\'indebitamento netto.' + (fcff <= 0 && s.pfn > 0 ? ' Nel periodo il FCFF è negativo (spesso per un acquisto importante): l\'indice non è significativo, guarda PFN / EBITDA.' : ''), good: (v) => v <= 3, warn: (v) => v > 5, note: A },
-      { area: 'Cassa e debito', key: 'pfn_ebitda', label: 'PFN / EBITDA', value: s.pfn <= 0 ? 0 : r.ebitda > 0 ? div(s.pfn, ann(r.ebitda)) : null, fmt: 'anni',
-        formula: 'PFN ÷ EBITDA annualizzato', parts: [E('PFN', s.pfn), E('EBITDA annualizzato', ann(r.ebitda))],
+        formula: 'Liquidità + Investimenti liquidabili − Passività a breve termine', parts: [E('Liquidità', s.liquidita), E('+ Investimenti liquidabili', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('= PFN a breve', pfnBreve)],
+        meaning: 'Se è positiva, la liquidità copre già tutti i debiti da pagare entro 12 mesi; se è negativa, non basta.', good: (v) => v >= 0, warn: (v) => v < 0 },
+      { area: 'Cassa e debito', key: 'pfn_fcff', label: 'PFN / FCFF', value: debt <= 0 ? 0 : fcff > 0 ? div(debt, ann(fcff)) : null, fmt: 'anni',
+        formula: 'Debito netto (PFN cambiata di segno) ÷ FCFF annualizzato', parts: [E('PFN', s.pfn), E('Debito netto', Math.max(0, debt)), E('FCFF annualizzato', ann(fcff))],
+        meaning: 'In quanti anni la cassa libera estinguerebbe il debito netto. Zero se la PFN è positiva (nessun debito netto).' + (fcff <= 0 && debt > 0 ? ' Nel periodo il FCFF è negativo (spesso per un acquisto importante): l\'indice non è significativo, guarda PFN / EBITDA.' : ''), good: (v) => v <= 3, warn: (v) => v > 5, note: A },
+      { area: 'Cassa e debito', key: 'pfn_ebitda', label: 'PFN / EBITDA', value: debt <= 0 ? 0 : r.ebitda > 0 ? div(debt, ann(r.ebitda)) : null, fmt: 'anni',
+        formula: 'Debito netto (PFN cambiata di segno) ÷ EBITDA annualizzato', parts: [E('PFN', s.pfn), E('Debito netto', Math.max(0, debt)), E('EBITDA annualizzato', ann(r.ebitda))],
         meaning: 'Come PFN / FCFF, ma non risente degli anni con grandi acquisti.', good: (v) => v <= 3, warn: (v) => v > 5, note: A },
       { area: 'Cassa e debito', key: 'dscr', label: 'DSCR', value: servizio ? div(r.ebitda - r.imp.total, servizio) : null, fmt: 'x',
         formula: '(EBITDA − Imposte) ÷ (Quota capitale rimborsata + Interessi)', parts: [E('EBITDA', r.ebitda), E('− Imposte', -r.imp.total), E('Quota capitale rimborsata', capitale), E('Interessi', r.oneri.total), E('Servizio del debito', servizio)],
@@ -594,9 +597,9 @@ export class Ledger {
       { area: 'Cassa e debito', key: 'cop_int', label: 'Copertura degli interessi', value: r.oneri.total ? div(r.ebitda, r.oneri.total) : null, fmt: 'x',
         formula: 'EBITDA ÷ Oneri finanziari', parts: [E('EBITDA', r.ebitda), E('Oneri finanziari', r.oneri.total)],
         meaning: 'Quante volte l\'EBITDA copre gli interessi passivi.', good: (v) => v >= 5, warn: (v) => v < 2 },
-      { area: 'Cassa e debito', key: 'leva', label: 'Leva (PFN / Patrimonio netto)', value: div(s.pfn, s.pn.totale), fmt: 'x',
-        formula: 'PFN ÷ Patrimonio netto', parts: [E('PFN', s.pfn), E('Patrimonio netto', s.pn.totale)],
-        meaning: 'Quanto debito netto c\'è per ogni euro di patrimonio tuo.', good: (v) => v <= 0.5, warn: (v) => v > 1.5 },
+      { area: 'Cassa e debito', key: 'leva', label: 'Leva (Debito netto / PN)', value: div(Math.max(0, debt), s.pn.totale), fmt: 'x',
+        formula: 'Debito netto (PFN cambiata di segno, zero se positiva) ÷ Patrimonio netto', parts: [E('PFN', s.pfn), E('Debito netto', Math.max(0, debt)), E('Patrimonio netto', s.pn.totale)],
+        meaning: 'Quanto debito netto c\'è per ogni euro di patrimonio tuo. Zero se hai più liquidità che debiti.', good: (v) => v <= 0.5, warn: (v) => v > 1.5 },
       // Liquidità e struttura
       { area: 'Liquidità e struttura', key: 'corrente', label: 'Indice di liquidità corrente', value: div(s.totCorr, s.totBreve), fmt: 'x',
         formula: 'Attivo corrente ÷ Passività a breve termine', parts: [E('Attivo corrente', s.totCorr), E('Passività a breve termine', s.totBreve)],

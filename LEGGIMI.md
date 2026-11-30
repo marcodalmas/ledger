@@ -122,7 +122,7 @@ Sotto trovi i margini: capitale circolante netto, margine di struttura e posizio
 
 L'EVA usa un costo del capitale proprio del 12%, modificabile in Altro → Preferenze.
 
-**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia.
+**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia. La PFN è liquidità più investimenti liquidabili meno debiti finanziari: positiva = cassa netta, negativa = debito netto.
 
 **Aspetto.** Di default l'app è chiara dall'alba al tramonto e scura di notte, con orari calcolati per il centro Italia. In Altro → Aspetto puoi scegliere invece di seguire iPhone/Mac, o un tema sempre chiaro o sempre scuro.
 
