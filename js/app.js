@@ -9,7 +9,7 @@ import { Store } from './store.js';
 import { Sync } from './sync.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
 
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1403,7 +1403,7 @@ function viewAltro(v) {
     <p class="small muted">Archivio cifrato con AES-256-GCM, chiave derivata dalla password (PBKDF2, 310.000 iterazioni). L'app si blocca dopo 15 minuti in background.</p>
     <div class="actions wrap"><button class="btn" data-lock>Blocca ora</button><button class="btn danger" data-wipe>Cancella dati da questo dispositivo</button></div>
   </section>
-  <p class="center small muted">Bilancio personale ${VERSION} · i tuoi dati, il tuo codice</p>`;
+  <p class="center small muted">Bilancio personale ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
 
   // Esercizi
   v.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closingWizard(Number(b.dataset.close))));
@@ -1481,6 +1481,15 @@ function viewAltro(v) {
     download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `bilancio-dati-${today()}.json`);
   };
   $('[data-lock]', v).onclick = lockApp;
+  // Scarica subito l'ultima versione dell'app (i dati non vengono toccati).
+  $('[data-update]', v).onclick = async () => {
+    try {
+      const reg = navigator.serviceWorker && (await navigator.serviceWorker.getRegistration());
+      if (reg) await reg.update();
+      if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    } catch {}
+    location.reload();
+  };
   $('[data-wipe]', v).onclick = async () => {
     if (await confirmBox('Cancella dati da questo dispositivo', 'Vengono cancellati i dati salvati su questo dispositivo. Se il database è collegato o hai un backup, potrai recuperarli. Continuare?', 'Cancella', true)) {
       await app.store.wipe(); localStorage.removeItem('bp.sync'); app.sync = new Sync(); renderSetup();
