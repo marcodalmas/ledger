@@ -9,7 +9,7 @@ import { Store } from './store.js';
 import { Sync } from './sync.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -239,7 +239,7 @@ function renderSetup() {
       <label>URL del progetto<input id="lu" placeholder="https://xxxx.supabase.co" autocapitalize="off" value="${esc(app.sync.cfg.url || '')}"></label>
       <label>Chiave pubblica (anon / publishable)<input id="lk" autocapitalize="off" value="${esc(app.sync.cfg.key || '')}"></label>
       <label>Email<input id="le" type="email" autocapitalize="off"></label>
-      <label>Password del database<input id="lp" type="password"></label>
+      <label>Password dell'utente Supabase<input id="lp" type="password"></label>
       <label>Password dell'archivio<input id="la" type="password"></label>
       <button class="btn full" id="link">Collega e scarica</button>
     </section>
@@ -1360,7 +1360,7 @@ function viewAltro(v) {
       ${s.loggedIn ? `<p>Collegato come <b>${esc(s.cfg.session.email || '')}</b>${s.cfg.lastSync ? ` · ultima sincronizzazione ${ago(s.cfg.lastSync)}` : ''}</p>
         ${app.syncStatus.state === 'err' ? `<p class="banner warn small">${esc(app.syncStatus.msg)}</p>` : ''}
         <div class="actions"><button type="button" class="btn" data-signout>Scollega</button><span class="grow"></span><button type="button" class="btn primary" data-syncnow>Sincronizza ora</button></div>`
-      : `<div class="grid2"><label>Email<input name="email" type="email" autocapitalize="off"></label><label>Password del database<input name="pw" type="password"></label></div>
+      : `<div class="grid2"><label>Email<input name="email" type="email" autocapitalize="off"></label><label>Password dell'utente Supabase<input name="pw" type="password"></label></div>
         <div class="actions"><button type="button" class="btn" data-signup>Crea utente</button><span class="grow"></span><button type="button" class="btn primary" data-signin>Accedi e sincronizza</button></div>`}
     </form>
   </section>
