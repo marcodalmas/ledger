@@ -1,0 +1,1526 @@
+// app.js — Interfaccia del Bilancio personale.
+import {
+  GROUPS, TYPES, Ledger, defaultAccounts, makeEntry, validateEntry, expense, income, transfer, installment,
+  openingLines, valuationLines, toCents, today, yearOf, ymd, parseYmd, pad, minDate,
+  CEE, CEE_INCOME, CEE_EXPENSE, SP_SCHEMA, ceeOf, areaOf, isCurrentAsset,
+} from './ledger.js';
+import { parseText, parseReceipt, toNumber } from './parse.js';
+import { Store } from './store.js';
+import { Sync } from './sync.js';
+import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
+
+const VERSION = '1.3.0';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Formato italiano con il punto per le migliaia sempre, anche sotto 10.000 (5.007,14 €).
+const group = (s) => s.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+// I valori negativi si mostrano tra parentesi, come nei bilanci: (1.234,56 €).
+function fmtN(n, dec = 2, minus = '()', unit = '') {
+  if (n == null || !isFinite(n)) return '—';
+  const [i, d] = Math.abs(n).toFixed(dec).split('.');
+  const body = group(i) + (d ? ',' + d : '') + unit;
+  const neg = n < 0 && Number(Math.abs(n).toFixed(dec)) !== 0;
+  if (!neg) return body;
+  return minus === '()' ? `(${body})` : minus + body;
+}
+const eur = (c) => fmtN((c || 0) / 100, 2, '()', ' €');
+const num = (c) => fmtN((c || 0) / 100);
+const inputNum = (c) => fmtN((c || 0) / 100, 2, '-');
+const csvNum = (c) => ((c || 0) / 100).toFixed(2).replace('.', ',');
+const fmtDec = (n, max = 2) => { const s = fmtN(n, max, '-'); return s.includes(',') ? s.replace(/0+$/, '').replace(/,$/, '') : s; };
+const fdate = (s) => (s ? s.split('-').reverse().join('/') : '');
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const MONTHS = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+const CURRENCIES = ['EUR', 'USD', 'MXN', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'BRL', 'CNY', 'DKK', 'NOK', 'SEK', 'PLN', 'CZK', 'HUF', 'TRY', 'AED', 'THB'];
+const LS_BACKUP = 'bp.lastBackup';
+const LS_RECEIPT = 'bp.receiptMode';
+
+const app = {
+  store: null, sync: new Sync(), state: null, ledger: null, ai: loadAIConfig(),
+  tab: 'registra', report: 'ce', year: new Date().getFullYear(), asOf: null, compare: true,
+  filter: { year: new Date().getFullYear(), month: '', q: '', acc: '', deductible: false },
+  syncStatus: { state: 'idle', msg: '' }, hiddenAt: 0,
+  schema: 'ricl', open: new Set(), expandAll: false,
+};
+
+// ---------------- Utilità interfaccia ----------------
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('show'));
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, kind === 'err' ? 4500 : 2500);
+}
+
+function modal(title, html, { wide = false } = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-close aria-label="Chiudi">✕</button></div>
+    <div class="modal-body">${html}</div></div>`;
+  document.body.appendChild(wrap);
+  document.body.classList.add('noscroll');
+  const close = () => { wrap.remove(); if (!$('.modal-wrap')) document.body.classList.remove('noscroll'); };
+  wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-close]')) close(); });
+  return { el: $('.modal-body', wrap), close };
+}
+
+function confirmBox(title, text, okLabel = 'Conferma', danger = false) {
+  return new Promise((res) => {
+    const m = modal(title, `<p>${text}</p><div class="actions"><button class="btn" data-no>Annulla</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(okLabel)}</button></div>`);
+    m.el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-ok]')) { m.close(); res(true); }
+      if (e.target.closest('[data-no]')) { m.close(); res(false); }
+    });
+  });
+}
+
+const accs = () => app.ledger.accountsAll().filter((a) => !a.virtual && !a.archived);
+const accName = (id) => (app.ledger.account(id) || { name: id }).name;
+const parseAmount = (v) => { const n = toNumber(String(v || '').trim()); return isNaN(n) ? NaN : n; };
+
+function accountOptions(filterFn, selected, { empty = false } = {}) {
+  const list = accs().filter(filterFn);
+  const groups = Object.keys(GROUPS).sort((a, b) => Object.keys(TYPES).indexOf(GROUPS[a].type) - Object.keys(TYPES).indexOf(GROUPS[b].type) || GROUPS[a].order - GROUPS[b].order);
+  let html = empty ? '<option value="">—</option>' : '';
+  for (const g of groups) {
+    const items = list.filter((a) => a.group === g).sort((a, b) => a.name.localeCompare(b.name, 'it'));
+    if (!items.length) continue;
+    html += `<optgroup label="${esc(GROUPS[g].label)}">${items.map((a) => `<option value="${a.id}" ${a.id === selected ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`;
+  }
+  return html;
+}
+
+const isPay = (a) => ['liquidita', 'debiti_breve'].includes(a.group);
+const isBS = (a) => ['asset', 'liability'].includes(a.type);
+const isCostOrAsset = (a) => a.type === 'expense' || ['immobili', 'veicoli', 'beni', 'investimenti', 'crediti'].includes(a.group);
+
+// ---------------- Persistenza ----------------
+async function persistAccount(acc) {
+  await app.store.put('acc:' + acc.id, acc);
+  app.state.accounts.set(acc.id, acc);
+  changed();
+}
+async function persistEntry(e) {
+  await app.store.put('ent:' + e.id, e);
+  app.state.entries.set(e.id, e);
+  changed();
+}
+async function removeEntry(id) {
+  await app.store.remove('ent:' + id);
+  app.state.entries.delete(id);
+  changed();
+}
+async function persistYear(rec) {
+  await app.store.put('yr:' + rec.year, rec);
+  app.state.years.set(String(rec.year), rec);
+  changed();
+}
+async function persistCfg(patch) {
+  app.state.cfg = { ...app.state.cfg, ...patch };
+  await app.store.put('cfg:shared', app.state.cfg);
+  changed();
+}
+function changed() { app.ledger.invalidate(); scheduleSync(); }
+
+// ---------------- Sincronizzazione ----------------
+let syncTimer = null;
+function scheduleSync(delay = 2500) {
+  if (!app.sync.configured || !app.sync.loggedIn) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(runSync, delay);
+}
+async function runSync(manual = false) {
+  if (!app.sync.configured || !app.sync.loggedIn || !app.store.key) return;
+  app.syncStatus = { state: 'busy', msg: 'Sincronizzazione…' };
+  renderStatus();
+  try {
+    const r = await app.sync.run(app.store);
+    app.syncStatus = { state: 'ok', msg: 'Sincronizzato' };
+    if (r.pulled) { app.state = await app.store.loadState(); app.ledger = new Ledger(app.state); render(); }
+    if (manual) toast(`Sincronizzato: ${r.pulled} ricevuti, ${r.pushed} inviati`);
+  } catch (e) {
+    app.syncStatus = { state: 'err', msg: e.message };
+    if (manual) toast(e.message, 'err');
+  }
+  renderStatus();
+}
+
+function renderStatus() {
+  const el = $('#sync-pill');
+  if (!el) return;
+  let cls = 'local', label = 'Solo su questo dispositivo';
+  if (app.sync.configured && app.sync.loggedIn) {
+    if (app.syncStatus.state === 'busy') { cls = 'busy'; label = 'Sincronizzo…'; }
+    else if (app.syncStatus.state === 'err') { cls = 'err'; label = 'Sync non riuscita'; }
+    else { cls = 'ok'; label = app.sync.cfg.lastSync ? 'Sincronizzato ' + ago(app.sync.cfg.lastSync) : 'Database collegato'; }
+  }
+  el.className = 'pill ' + cls;
+  el.textContent = label;
+  el.title = app.syncStatus.msg || label;
+}
+function ago(ts) {
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'ora';
+  if (m < 60) return `${m} min fa`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h fa`;
+  return `${Math.round(h / 24)} g fa`;
+}
+
+// ---------------- Tema: giorno e notte ----------------
+const LS_THEME = 'bp.theme';
+const THEMES = [['sun', 'Giorno e notte (alba e tramonto)'], ['auto', 'Come iPhone / Mac'], ['light', 'Sempre chiaro'], ['dark', 'Sempre scuro']];
+// Alba e tramonto (algoritmo NOAA), calcolati per il centro Italia: nessuna posizione richiesta.
+function sunTimes(date, lat = 41.9, lon = 12.5) {
+  const rad = Math.PI / 180;
+  const day0 = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const N = Math.round((day0 - Date.UTC(date.getFullYear(), 0, 1)) / 86400000) + 1;
+  const g = (2 * Math.PI / 365) * (N - 1);
+  const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const decl = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  const ha = Math.acos(Math.cos(90.833 * rad) / (Math.cos(lat * rad) * Math.cos(decl)) - Math.tan(lat * rad) * Math.tan(decl)) / rad;
+  return { rise: new Date(day0 + (720 - 4 * (lon + ha) - eq) * 60000), set: new Date(day0 + (720 - 4 * (lon - ha) - eq) * 60000) };
+}
+const themeMode = () => localStorage.getItem(LS_THEME) || 'sun';
+function resolveTheme() {
+  const m = themeMode();
+  if (m === 'light' || m === 'dark') return m;
+  if (m === 'auto') return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const now = new Date(), t = sunTimes(now);
+  return now >= t.rise && now < t.set ? 'light' : 'dark';
+}
+function applyTheme() {
+  const r = resolveTheme();
+  const root = document.documentElement;
+  if (root.dataset.theme !== r) root.dataset.theme = r;
+  let meta = document.querySelector('meta[name=theme-color]:not([media])');
+  if (!meta) { document.querySelectorAll('meta[name=theme-color]').forEach((x) => x.remove()); meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
+  meta.content = r === 'dark' ? '#14171c' : '#f5f3ee';
+}
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// ---------------- Avvio, creazione e sblocco ----------------
+async function boot() {
+  applyTheme();
+  setInterval(applyTheme, 60000);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  app.store = await new Store().open();
+  const meta = await app.store.getMeta();
+  if (meta) renderLock(); else renderSetup();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) app.hiddenAt = Date.now();
+    else if (applyTheme() || app.store.key) {
+      if (app.hiddenAt && Date.now() - app.hiddenAt > 15 * 60000) { lockApp(); return; }
+      scheduleSync(300);
+    }
+  });
+  setInterval(() => { if (app.store.key && !document.hidden) { scheduleSync(0); renderStatus(); } }, 5 * 60000);
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+function shell(html) { $('#root').innerHTML = html; }
+
+function renderSetup() {
+  shell(`<div class="setup">
+    <div class="brand"><div class="logo">B</div><h1>Bilancio personale</h1><p class="muted">Conto economico, stato patrimoniale e rendiconto finanziario della tua vita, come in azienda.</p></div>
+    <section class="card">
+      <h2>Nuovo archivio</h2>
+      <p class="muted small">Tutti i dati vengono cifrati con questa password, sul dispositivo. Nessuno può leggerli senza: nemmeno chi gestisce il database. Se la perdi, i dati non si recuperano: salvala nel Portachiavi iCloud o nel tuo gestore password.</p>
+      <label>Password<input type="password" id="np1" autocomplete="new-password" minlength="8"></label>
+      <label>Ripeti password<input type="password" id="np2" autocomplete="new-password"></label>
+      <button class="btn primary full" id="create">Crea archivio</button>
+    </section>
+    <section class="card">
+      <h2>Ho già un archivio su un altro dispositivo</h2>
+      <p class="muted small">Collega questo dispositivo al tuo database Supabase.</p>
+      <label>URL del progetto<input id="lu" placeholder="https://xxxx.supabase.co" autocapitalize="off" value="${esc(app.sync.cfg.url || '')}"></label>
+      <label>Chiave pubblica (anon / publishable)<input id="lk" autocapitalize="off" value="${esc(app.sync.cfg.key || '')}"></label>
+      <label>Email<input id="le" type="email" autocapitalize="off"></label>
+      <label>Password del database<input id="lp" type="password"></label>
+      <label>Password dell'archivio<input id="la" type="password"></label>
+      <button class="btn full" id="link">Collega e scarica</button>
+    </section>
+    <section class="card">
+      <h2>Ripristina da un backup</h2>
+      <label>File di backup<input type="file" id="bf" accept=".json,application/json"></label>
+      <label>Password dell'archivio<input id="bp" type="password"></label>
+      <button class="btn full" id="restore">Ripristina</button>
+    </section>
+  </div>`);
+  $('#create').onclick = async () => {
+    const p1 = $('#np1').value, p2 = $('#np2').value;
+    if (p1.length < 8) return toast('Usa almeno 8 caratteri', 'err');
+    if (p1 !== p2) return toast('Le password non coincidono', 'err');
+    await app.store.createVault(p1);
+    for (const a of defaultAccounts()) await app.store.put('acc:' + a.id, a);
+    await app.store.put('cfg:shared', { defaultPayment: 'carta', durableThreshold: 500, created: today() });
+    await enter();
+    openingWizard(true);
+  };
+  $('#link').onclick = async (ev) => {
+    const btn = ev.target; btn.disabled = true; btn.textContent = 'Collegamento…';
+    try {
+      app.sync.setServer($('#lu').value, $('#lk').value);
+      await app.sync.signIn($('#le').value.trim(), $('#lp').value);
+      const meta = await app.sync.remoteMeta();
+      if (!meta) throw new Error('Nel database non c\'è ancora nessun archivio. Crea un nuovo archivio e poi collega il database dalle impostazioni.');
+      await app.store.adoptMeta(meta, $('#la').value);
+      await app.sync.run(app.store);
+      await enter();
+      toast('Dispositivo collegato');
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = 'Collega e scarica'; }
+  };
+  $('#restore').onclick = async () => {
+    const f = $('#bf').files[0];
+    if (!f) return toast('Scegli il file di backup', 'err');
+    try {
+      const data = JSON.parse(await f.text());
+      const n = await app.store.importBackup(data, $('#bp').value);
+      await enter();
+      toast(`Ripristinati ${n} elementi`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+function renderLock() {
+  shell(`<div class="setup lock">
+    <div class="brand"><div class="logo">B</div><h1>Bilancio personale</h1></div>
+    <form class="card" id="unlock-form">
+      <label>Password dell'archivio<input type="password" id="pw" autocomplete="current-password" autofocus></label>
+      <button class="btn primary full" type="submit">Sblocca</button>
+      <p class="muted small center">Dati cifrati su questo dispositivo con AES-256.</p>
+    </form>
+    <button class="link center" id="forgot">Password dimenticata?</button>
+  </div>`);
+  $('#unlock-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', e.target); btn.disabled = true; btn.textContent = 'Apertura…';
+    try { await app.store.unlock($('#pw').value); await enter(); }
+    catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sblocca'; }
+  };
+  $('#forgot').onclick = async () => {
+    const ok = await confirmBox('Password dimenticata', 'Senza password i dati non si possono decifrare: è il prezzo della riservatezza. Puoi cancellare l\'archivio da questo dispositivo e ripartire da zero o da un backup di cui conosci la password. Vuoi cancellare i dati da questo dispositivo?', 'Cancella da questo dispositivo', true);
+    if (ok) { await app.store.wipe(); renderSetup(); }
+  };
+}
+
+async function enter() {
+  app.state = await app.store.loadState();
+  app.ledger = new Ledger(app.state);
+  app.asOf = null;
+  app.schema = app.state.cfg.schema || 'ricl';
+  renderMain();
+  scheduleSync(500);
+}
+
+function lockApp() {
+  app.store.lock();
+  app.state = null; app.ledger = null;
+  renderLock();
+}
+
+// ---------------- Struttura principale ----------------
+const TABS = [
+  ['registra', 'Registra', '<path d="M12 5v14M5 12h14"/>'],
+  ['movimenti', 'Movimenti', '<path d="M4 6h16M4 12h16M4 18h10"/>'],
+  ['bilancio', 'Bilancio', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
+  ['indici', 'Indici', '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>'],
+  ['conti', 'Conti', '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/>'],
+  ['altro', 'Altro', '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>'],
+];
+
+function renderMain() {
+  shell(`<header class="top"><div class="title"><div class="logo sm">B</div><span>Bilancio personale</span></div>
+      <div class="top-right"><button id="sync-pill" class="pill local"></button><button class="icon-btn" id="lockbtn" aria-label="Blocca" title="Blocca">🔒</button></div></header>
+    <nav class="tabs">${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}</nav>
+    <main id="view"></main>`);
+  $('.tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { app.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
+  $('#lockbtn').onclick = lockApp;
+  $('#sync-pill').onclick = () => { if (app.sync.loggedIn) runSync(true); else { app.tab = 'altro'; render(); } };
+  render();
+}
+
+function render() {
+  if (!app.ledger) return;
+  if (!$('#view')) return renderMain();
+  $$('.tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === app.tab));
+  // Nuovo contenitore a ogni cambio di vista: elimina i gestori di eventi precedenti.
+  const old = $('#view');
+  const v = old.cloneNode(false);
+  delete v.dataset.bound;
+  old.replaceWith(v);
+  ({ registra: viewRegistra, movimenti: viewMovimenti, bilancio: viewBilancio, indici: viewIndici, conti: viewConti, altro: viewAltro })[app.tab](v);
+  renderStatus();
+}
+
+// ---------------- Registra ----------------
+function banners() {
+  let html = '';
+  const hasOpening = [...app.state.entries.values()].some((e) => e.source === 'apertura' && !e.deleted);
+  if (!hasOpening) html += `<div class="banner info"><div><b>Inserisci la situazione di partenza</b><br><span class="small">Saldi di conti e carte, valore di case, auto, azioni e debiti residui. Serve per lo stato patrimoniale.</span></div><button class="btn sm" data-act="opening">Inizia</button></div>`;
+  const last = Number(localStorage.getItem(LS_BACKUP) || 0);
+  if (app.state.entries.size > 5 && Date.now() - last > 7 * 86400000) html += `<div class="banner warn"><div><b>Backup</b><br><span class="small">${last ? 'Ultimo backup ' + ago(last) : 'Non hai ancora fatto un backup'}. Salvalo su iCloud Drive.</span></div><button class="btn sm" data-act="backup">Salva</button></div>`;
+  const open = openPastYears();
+  if (open.length) html += `<div class="banner info"><div><b>Esercizio ${open[0]} da chiudere</b><br><span class="small">La chiusura guidata verifica i saldi, aggiorna le valutazioni e blocca l'anno.</span></div><button class="btn sm" data-act="close" data-year="${open[0]}">Chiudi</button></div>`;
+  return html;
+}
+
+function openPastYears() {
+  const first = yearOf(app.ledger.firstDate());
+  const cur = new Date().getFullYear();
+  const out = [];
+  for (let y = first; y < cur; y++) if (!app.ledger.isClosed(y) && app.state.entries.size) out.push(y);
+  return out;
+}
+
+function bindBanners(v) {
+  v.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'opening') openingWizard();
+    if (b.dataset.act === 'backup') exportBackup();
+    if (b.dataset.act === 'close') closingWizard(Number(b.dataset.year));
+  });
+}
+
+function viewRegistra(v) {
+  const mode = localStorage.getItem(LS_RECEIPT) || (aiReady(app.ai) ? 'ai' : 'local');
+  const aiOn = aiReady(app.ai);
+  v.innerHTML = `${banners()}
+    <section class="card quick">
+      <label class="sr" for="q">Descrivi il movimento</label>
+      <textarea id="q" rows="2" placeholder="Es. «ieri benzina 60 € con carta» o «stipendio 3.200»"></textarea>
+      <div class="row">
+        <button class="btn primary grow" id="go">Analizza</button>
+        <label class="btn cam" title="Foto dello scontrino"><input type="file" accept="image/*" id="photo" hidden><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Scontrino</span></label>
+      </div>
+      <div class="row between small muted">
+        <span>Lettura: ${aiOn ? `<b>${esc(PROVIDERS[app.ai.provider].label)}</b>` : '<b>locale</b> (senza AI)'}${aiOn ? ` · scontrini con ${mode === 'ai' ? 'AI' : 'OCR locale'}` : ''}</span>
+        <button class="link" id="manual">Inserimento manuale</button>
+      </div>
+    </section>
+    <div id="draft"></div>
+    <section><h3 class="sec">Ultime registrazioni</h3><div id="recent">${entryList(app.ledger.entriesSorted().filter((e) => e.source !== 'apertura').slice(-8).reverse())}</div></section>`;
+  bindBanners(v);
+  const q = $('#q');
+  const analyze = async () => {
+    const text = q.value.trim();
+    if (!text) return;
+    const btn = $('#go'); btn.disabled = true; btn.textContent = 'Analizzo…';
+    let d;
+    try {
+      if (aiOn) d = await aiParse(app.ai, { text }, accs(), today());
+    } catch (e) { toast('AI non disponibile, uso la lettura locale: ' + e.message, 'err'); }
+    if (!d) d = parseText(text, accs(), { defaultPayment: app.state.cfg.defaultPayment || 'carta' });
+    if (!d.payId) d.payId = d.kind === 'entrata' ? 'conto' : app.state.cfg.defaultPayment || 'carta';
+    btn.disabled = false; btn.textContent = 'Analizza';
+    showDraft(draftFromParse(d, text));
+  };
+  $('#go').onclick = analyze;
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); analyze(); } });
+  $('#manual').onclick = () => showDraft({ type: 'spesa', date: today(), payId: app.state.cfg.defaultPayment || 'carta', currency: 'EUR' });
+  $('#photo').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const box = $('#draft');
+    box.innerHTML = `<section class="card"><p class="muted">Leggo lo scontrino… <span id="prog"></span></p></section>`;
+    try {
+      const img = await shrinkImage(f);
+      let d;
+      if (aiOn && mode === 'ai') {
+        try { d = await aiParse(app.ai, { image: img }, accs(), today()); }
+        catch (err) { toast('AI non disponibile, uso l\'OCR locale: ' + err.message, 'err'); }
+      }
+      if (!d) {
+        const text = await localOCR(img.canvas, (p) => { const el = $('#prog'); if (el) el.textContent = Math.round(p * 100) + '%'; });
+        d = parseReceipt(text, accs(), { defaultPayment: app.state.cfg.defaultPayment || 'carta' });
+      }
+      if (!d.payId) d.payId = app.state.cfg.defaultPayment || 'carta';
+      const draft = draftFromParse(d, '');
+      draft.thumb = img.dataUrl;
+      showDraft(draft);
+    } catch (err) { box.innerHTML = ''; toast(err.message, 'err'); }
+    e.target.value = '';
+  };
+  bindEntryList(v);
+}
+
+function draftFromParse(d, text) {
+  const dr = {
+    type: d.kind === 'entrata' ? 'entrata' : 'spesa', date: d.date, desc: d.desc, currency: d.currency || 'EUR',
+    amount: d.amount, categoryId: d.categoryId, payId: d.payId, deductible: d.deductible, source: d.source, original: text,
+  };
+  if (dr.currency !== 'EUR') { dr.fxAmount = d.amount; dr.amount = null; }
+  return dr;
+}
+
+function showDraft(draft) {
+  const box = $('#draft');
+  box.innerHTML = '<section class="card draft"></section>';
+  draftForm($('.draft', box), draft, () => { box.innerHTML = ''; render(); }, () => { box.innerHTML = ''; });
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ---------------- Modulo di registrazione ----------------
+const DRAFT_TYPES = [['spesa', 'Spesa'], ['entrata', 'Entrata'], ['trasferimento', 'Trasferimento'], ['rata', 'Rata'], ['avanzata', 'Avanzata']];
+
+function draftForm(el, draft, onSaved, onCancel) {
+  const d = { lines: [], ...draft };
+  const editing = !!d.id;
+  const draw = () => {
+    const amountField = (name, label, val) => `<label>${label}<input inputmode="decimal" name="${name}" value="${val != null && val !== '' && !isNaN(val) ? String(val).replace('.', ',') : ''}" placeholder="0,00"></label>`;
+    const fx = d.currency && d.currency !== 'EUR';
+    let body = '';
+    if (d.type === 'spesa' || d.type === 'entrata') {
+      body = `<div class="grid2">
+          <label>Data<input type="date" name="date" value="${d.date}"></label>
+          <label>Valuta<select name="currency">${CURRENCIES.map((c) => `<option ${c === (d.currency || 'EUR') ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        </div>
+        ${fx ? `<div class="grid2">${amountField('fxAmount', 'Importo in ' + esc(d.currency), d.fxAmount)}${amountField('fxRate', '1 € = … ' + esc(d.currency), d.fxRate)}</div>
+               <p class="small muted" id="fxres"></p>` : amountField('amount', 'Importo (€)', d.amount)}
+        <label>Descrizione<input name="desc" value="${esc(d.desc || '')}" maxlength="120"></label>
+        <label>${d.type === 'spesa' ? 'Categoria (costo o bene)' : 'Categoria di entrata'}<select name="categoryId">${accountOptions(d.type === 'spesa' ? isCostOrAsset : (a) => a.type === 'income', d.categoryId)}</select></label>
+        <label>${d.type === 'spesa' ? 'Pagato con' : 'Incassato su'}<select name="payId">${accountOptions(d.type === 'spesa' ? isPay : (a) => a.group === 'liquidita' || a.group === 'crediti', d.payId)}</select></label>
+        ${d.type === 'spesa' ? `<div class="grid2">
+          <label>Competenza<select name="spread">${[[0, 'Tutta in questa data'], [3, 'Spalma su 3 mesi'], [6, 'Spalma su 6 mesi'], [12, 'Spalma su 12 mesi'], [24, 'Spalma su 24 mesi']].map(([v, l]) => `<option value="${v}" ${Number(d.spread || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="check"><input type="checkbox" name="deductible" ${d.deductible ? 'checked' : ''}> Detraibile (730)</label></div>` : ''}`;
+    } else if (d.type === 'trasferimento') {
+      body = `<label>Data<input type="date" name="date" value="${d.date}"></label>
+        ${amountField('amount', 'Importo (€)', d.amount)}
+        <label>Da<select name="fromId">${accountOptions(isBS, d.fromId || 'conto')}</select></label>
+        <label>A<select name="toId">${accountOptions(isBS, d.toId || 'carta')}</select></label>
+        <label>Descrizione<input name="desc" value="${esc(d.desc || '')}" placeholder="Es. saldo carta, prelievo, acquisto azioni"></label>
+        <p class="small muted">Per spostamenti tra i tuoi conti e beni: saldo della carta di credito, prelievo di contanti, acquisto o vendita di titoli. Non sono costi né entrate.</p>`;
+    } else if (d.type === 'rata') {
+      body = `<label>Data<input type="date" name="date" value="${d.date}"></label>
+        <label>Finanziamento<select name="debtId">${accountOptions((a) => a.group === 'debiti_lungo', d.debtId, { empty: true })}</select></label>
+        <div class="grid2">${amountField('capital', 'Quota capitale (€)', d.capital)}${amountField('interest', 'Quota interessi (€)', d.interest)}</div>
+        <label>Pagata da<select name="payId">${accountOptions((a) => a.group === 'liquidita', d.payId && (app.ledger.account(d.payId) || {}).group === 'liquidita' ? d.payId : 'conto')}</select></label>
+        <label>Descrizione<input name="desc" value="${esc(d.desc || '')}" placeholder="Es. rata mutuo novembre"></label>
+        <p class="small muted">La quota capitale riduce il debito (stato patrimoniale), gli interessi sono un costo (conto economico). Le trovi nel piano di ammortamento della banca.</p>`;
+    } else {
+      const lines = d.lines.length ? d.lines : [{ acc: '', d: '', c: '' }, { acc: '', d: '', c: '' }];
+      d.lines = lines;
+      body = `<div class="grid2"><label>Data<input type="date" name="date" value="${d.date}"></label><label>Descrizione<input name="desc" value="${esc(d.desc || '')}"></label></div>
+        <table class="lines"><thead><tr><th>Conto</th><th>Dare</th><th>Avere</th><th></th></tr></thead><tbody>
+        ${lines.map((l, i) => `<tr data-i="${i}"><td><select data-f="acc">${accountOptions(() => true, l.acc, { empty: true })}</select></td>
+          <td><input inputmode="decimal" data-f="d" value="${l.d !== '' && l.d != null ? String(l.d).replace('.', ',') : ''}"></td>
+          <td><input inputmode="decimal" data-f="c" value="${l.c !== '' && l.c != null ? String(l.c).replace('.', ',') : ''}"></td>
+          <td><button class="icon-btn" data-del="${i}" aria-label="Rimuovi riga">✕</button></td></tr>`).join('')}
+        </tbody></table>
+        <div class="row between"><button class="link" data-addline>+ Aggiungi riga</button><span class="small" id="bal"></span></div>`;
+    }
+    el.innerHTML = `<div class="row between"><h3>${editing ? 'Modifica registrazione' : 'Conferma registrazione'}</h3>${d.thumb ? `<img class="thumb" src="${d.thumb}" alt="Scontrino">` : ''}</div>
+      ${d.original ? `<p class="small muted">«${esc(d.original)}»</p>` : ''}
+      <div class="seg">${DRAFT_TYPES.map(([k, l]) => `<button data-type="${k}" class="${d.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <form class="form">${body}
+        <div class="actions">${editing ? '<button type="button" class="btn danger" data-delete>Elimina</button>' : ''}<span class="grow"></span>
+        <button type="button" class="btn" data-cancel>Annulla</button><button type="submit" class="btn primary">Salva</button></div></form>`;
+    updateFx(); updateBal();
+  };
+  const read = () => {
+    const f = $('form', el);
+    for (const inp of $$('input[name],select[name]', f)) d[inp.name] = inp.type === 'checkbox' ? inp.checked : inp.value;
+    if (d.type === 'avanzata') {
+      d.lines = $$('tbody tr', f).map((tr) => ({ acc: $('[data-f=acc]', tr).value, d: $('[data-f=d]', tr).value, c: $('[data-f=c]', tr).value }));
+    }
+  };
+  const updateFx = () => {
+    const r = $('#fxres', el);
+    if (!r) return;
+    const a = parseAmount($('[name=fxAmount]', el).value), k = parseAmount($('[name=fxRate]', el).value);
+    r.textContent = a > 0 && k > 0 ? `= ${eur(toCents(a / k))} al cambio indicato` : 'Inserisci il cambio del giorno (lo trovi sull\'estratto conto o su bancaditalia.it).';
+  };
+  const updateBal = () => {
+    const b = $('#bal', el);
+    if (!b) return;
+    let s = 0;
+    for (const tr of $$('tbody tr', el)) s += toCents(parseAmount($('[data-f=d]', tr).value) || 0) - toCents(parseAmount($('[data-f=c]', tr).value) || 0);
+    b.textContent = s === 0 ? 'Quadra ✓' : `Differenza ${eur(s)}`;
+    b.className = 'small ' + (s === 0 ? 'ok' : 'bad');
+  };
+  el.addEventListener('input', (e) => { if (e.target.name === 'fxAmount' || e.target.name === 'fxRate') updateFx(); if (e.target.dataset.f) updateBal(); });
+  el.addEventListener('change', (e) => { if (e.target.name === 'currency') { read(); draw(); } });
+  el.addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-type]');
+    if (t) { read(); d.type = t.dataset.type; draw(); return; }
+    if (e.target.closest('[data-cancel]')) return onCancel();
+    if (e.target.closest('[data-addline]')) { read(); d.lines.push({ acc: '', d: '', c: '' }); draw(); return; }
+    const del = e.target.closest('[data-del]');
+    if (del) { read(); d.lines.splice(Number(del.dataset.del), 1); draw(); return; }
+    if (e.target.closest('[data-delete]')) {
+      if (!app.ledger.canEditDate(d.date)) return toast(`L'esercizio ${yearOf(d.date)} è chiuso`, 'err');
+      if (await confirmBox('Elimina registrazione', 'Vuoi eliminare questa registrazione?', 'Elimina', true)) { await removeEntry(d.id); toast('Eliminata'); onSaved(); }
+    }
+  });
+  el.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    read();
+    try {
+      const entry = await buildEntry(d);
+      if (!entry) return;
+      await persistEntry(entry);
+      toast('Registrato');
+      onSaved(entry);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  draw();
+}
+
+async function buildEntry(d) {
+  const id = d.id || uid();
+  const C = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Importo non valido'); return toCents(n); };
+  let lines, extra = {};
+  const form = { type: d.type };
+  if (d.type === 'spesa' || d.type === 'entrata') {
+    let amount;
+    if (d.currency && d.currency !== 'EUR') {
+      const a = parseAmount(d.fxAmount), k = parseAmount(d.fxRate);
+      if (!(a > 0) || !(k > 0)) throw new Error('Indica importo in valuta e cambio');
+      amount = toCents(a / k);
+      extra.fx = { cur: d.currency, amount: a, rate: k };
+    } else amount = C(d.amount);
+    if (!d.categoryId || !d.payId) throw new Error('Scegli categoria e conto');
+    if (d.type === 'spesa') {
+      lines = expense(amount, d.categoryId, d.payId);
+      if (Number(d.spread) > 1) extra.spread = { months: Number(d.spread) };
+      extra.deductible = !!d.deductible;
+      const cat = app.ledger.account(d.categoryId);
+      const threshold = toCents(app.state.cfg.durableThreshold || 500);
+      const durableCat = DURABLE_CATS.includes(cat.id) || (cat.group === 'costi' && !cat.fixed && !NEVER_DURABLE.includes(cat.id));
+      if (!d.id && cat.type === 'expense' && amount >= threshold && !Number(d.spread) && (durableCat || cat.fixed)) {
+        const choice = await durablePrompt(d, amount, durableCat);
+        if (choice === null) return null;
+        if (choice && choice.asset) { lines = expense(amount, choice.asset, d.payId); d.categoryId = choice.asset; }
+        if (choice && choice.spread) extra.spread = { months: choice.spread };
+      }
+    } else lines = income(amount, d.categoryId, d.payId);
+    Object.assign(form, { categoryId: d.categoryId, payId: d.payId, currency: d.currency || 'EUR' });
+  } else if (d.type === 'trasferimento') {
+    if (d.fromId === d.toId) throw new Error('Origine e destinazione coincidono');
+    lines = transfer(C(d.amount), d.fromId, d.toId);
+    Object.assign(form, { fromId: d.fromId, toId: d.toId });
+  } else if (d.type === 'rata') {
+    if (!d.debtId) throw new Error('Scegli il finanziamento (aggiungilo in Conti se manca)');
+    const cap = parseAmount(d.capital) > 0 ? toCents(parseAmount(d.capital)) : 0;
+    const int = parseAmount(d.interest) > 0 ? toCents(parseAmount(d.interest)) : 0;
+    if (!cap && !int) throw new Error('Inserisci almeno una quota');
+    lines = installment(cap, int, d.debtId, d.payId);
+    Object.assign(form, { debtId: d.debtId, payId: d.payId });
+  } else {
+    lines = d.lines.filter((l) => l.acc).map((l) => ({ acc: l.acc, d: toCents(parseAmount(l.d) || 0), c: toCents(parseAmount(l.c) || 0) }));
+  }
+  const entry = makeEntry({ id, date: d.date, desc: (d.desc || '').trim() || accName(d.categoryId || d.toId || d.debtId || ''), lines, source: d.source || 'manuale', ...extra });
+  entry.form = form;
+  if (d.created) entry.created = d.created; else entry.created = Date.now();
+  if (d.original) entry.original = d.original;
+  const errs = validateEntry(entry, app.ledger);
+  if (errs.some((x) => x.includes('chiuso'))) {
+    const ok = await confirmBox(`Esercizio ${yearOf(entry.date)} chiuso`, `L'anno ${yearOf(entry.date)} è chiuso e non si modifica. Puoi registrare questo movimento oggi come <b>sopravvenienza</b> (rettifica di un anno passato), come si fa in azienda. In alternativa riapri l'esercizio da <i>Altro → Esercizi</i>.`, 'Registra come sopravvenienza');
+    if (!ok) return null;
+    const orig = entry.date;
+    entry.date = today();
+    entry.desc = `Rettifica ${yearOf(orig)}: ${entry.desc}`;
+    entry.lines = entry.lines.map((l) => {
+      const a = app.ledger.account(l.acc);
+      if (a.type === 'expense') return { ...l, acc: 'e_sopr' };
+      if (a.type === 'income') return { ...l, acc: 'r_sopr' };
+      return l;
+    });
+    entry.tags = [...(entry.tags || []), 'rettifica:' + orig];
+    if (entry.form.categoryId) entry.form.categoryId = entry.form.type === 'spesa' ? 'e_sopr' : 'r_sopr';
+    const errs2 = validateEntry(entry, app.ledger);
+    if (errs2.length) throw new Error(errs2.join(' · '));
+    return entry;
+  }
+  if (errs.length) throw new Error(errs.join(' · '));
+  return entry;
+}
+
+// Spesa sopra soglia: costo del mese, costo da ripartire o bene durevole da ammortizzare?
+const DURABLE_CATS = ['e_tech', 'e_arredo', 'e_manut', 'e_altro', 'e_sport', 'e_svago'];
+const NEVER_DURABLE = ['e_ired_imp', 'e_ired_sp', 'e_pers', 'e_alim', 'e_rist', 'e_carb', 'e_trasp', 'e_viaggi', 'e_regali', 'e_salute', 'e_figli', 'e_abbigl', 'e_animali', 'e_automan'];
+function durablePrompt(d, amount, allowAsset) {
+  return new Promise((res) => {
+    const assetPart = allowAsset ? `<p>Se è qualcosa che userai per più anni (computer, elettrodomestico, mobili), conviene registrarlo come <b>bene</b>: entra nello stato patrimoniale e il costo si ripartisce negli anni con l'ammortamento, invece di pesare tutto su questo mese.</p>
+      <form class="form" id="dur">
+        <label>Nome del bene<input name="name" value="${esc(d.desc || '')}"></label>
+        <div class="grid2"><label>Tipo<select name="group"><option value="beni">Bene durevole</option><option value="veicoli">Veicolo</option><option value="immobili">Immobile</option></select></label>
+        <label>Vita utile (anni)<input name="years" inputmode="numeric" value="5"></label></div>
+      </form>` : '';
+    const m = modal(allowAsset ? 'Spesa o bene durevole?' : 'Di competenza di più mesi?', `<p>Hai registrato <b>${eur(amount)}</b>.</p>
+      ${assetPart}
+      <p>${allowAsset ? 'Oppure, se' : 'Se'} copre un periodo (assicurazione annuale, bollo, abbonamento annuo), puoi <b>spalmarlo su 12 mesi</b>: così il conto economico di questo mese non risulta falsato.</p>
+      <div class="actions wrap"><button class="btn" data-cost>Tutta in questa data</button><button class="btn" data-spread>Spalma su 12 mesi</button>${allowAsset ? '<button class="btn primary" data-asset>Registra come bene</button>' : ''}</div>`);
+    m.el.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-cost]')) { m.close(); res(false); }
+      if (e.target.closest('[data-spread]')) { m.close(); res({ spread: 12 }); }
+      if (e.target.closest('[data-asset]')) {
+        const f = $('#dur', m.el);
+        const years = Number(f.years.value) || 0;
+        const acc = { id: 'a_' + uid().slice(0, 8), code: '', name: f.name.value.trim() || 'Bene', type: 'asset', group: f.group.value };
+        if (years > 0) acc.depr = { years };
+        await persistAccount(acc);
+        m.close(); res({ asset: acc.id });
+      }
+    });
+    const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); res(null); } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+
+// ---------------- Elenco movimenti ----------------
+function entrySummary(e) {
+  let inc = 0, exp = 0, other = 0;
+  for (const l of e.lines) {
+    const a = app.ledger.account(l.acc);
+    if (!a) continue;
+    if (a.type === 'income') inc += (l.c || 0) - (l.d || 0);
+    else if (a.type === 'expense') exp += (l.d || 0) - (l.c || 0);
+    else other += l.d || 0;
+  }
+  const kind = e.source === 'apertura' ? 'apertura' : inc && !exp ? 'in' : exp ? 'out' : 'move';
+  const isAssetBuy = !inc && !exp && e.form && e.form.type === 'spesa';
+  const amount = kind === 'in' ? inc : kind === 'out' ? exp : other;
+  const main = e.form && (e.form.categoryId || e.form.toId || e.form.debtId);
+  const label = e.source === 'apertura' ? 'Saldi di apertura' : main ? accName(main) : e.lines.map((l) => accName(l.acc)).slice(0, 2).join(' / ');
+  return { kind: isAssetBuy ? 'asset' : kind, amount, label };
+}
+
+function entryList(list) {
+  if (!list.length) return '<p class="muted empty">Nessuna registrazione.</p>';
+  let html = '<ul class="entries">', lastDate = '';
+  for (const e of list) {
+    if (e.date !== lastDate) { html += `<li class="day">${fdate(e.date)}</li>`; lastDate = e.date; }
+    const s = entrySummary(e);
+    const sign = s.kind === 'in' ? '+' : '';
+    const fx = e.fx ? `<span class="small muted"> · ${fmtDec(e.fx.amount)} ${esc(e.fx.cur)}</span>` : '';
+    html += `<li class="entry" data-entry="${e.id}"><div class="e-main"><span class="e-desc">${esc(e.desc)}</span><span class="e-cat small muted">${esc(s.label)}${e.spread ? ' · su ' + e.spread.months + ' mesi' : ''}${e.deductible ? ' · 730' : ''}${app.ledger.isClosed(yearOf(e.date)) ? ' · 🔒' : ''}</span></div>
+      <div class="e-amt ${s.kind}">${sign}${eur(s.kind === 'out' ? -s.amount : s.amount)}${fx}</div></li>`;
+  }
+  return html + '</ul>';
+}
+
+function bindEntryList(v) {
+  v.addEventListener('click', (ev) => {
+    const li = ev.target.closest('[data-entry]');
+    if (!li) return;
+    const e = app.state.entries.get(li.dataset.entry);
+    if (e) editEntry(e);
+  });
+}
+
+function editEntry(e) {
+  const d = { id: e.id, date: e.date, desc: e.desc, source: e.source, created: e.created, original: e.original };
+  const f = e.form || {};
+  const firstD = (pred) => (e.lines.find((l) => l.d && pred(app.ledger.account(l.acc))) || {});
+  if (f.type === 'spesa' || f.type === 'entrata') {
+    Object.assign(d, { type: f.type, categoryId: f.categoryId, payId: f.payId, deductible: e.deductible, spread: e.spread ? e.spread.months : 0 });
+    const amt = e.lines[0].d || e.lines[0].c;
+    if (e.fx) Object.assign(d, { currency: e.fx.cur, fxAmount: e.fx.amount, fxRate: e.fx.rate });
+    else Object.assign(d, { currency: 'EUR', amount: amt / 100 });
+  } else if (f.type === 'trasferimento') {
+    Object.assign(d, { type: 'trasferimento', fromId: f.fromId, toId: f.toId, amount: e.lines[0].d / 100 });
+  } else if (f.type === 'rata') {
+    const cap = firstD((a) => a.group === 'debiti_lungo').d || 0;
+    const int = firstD((a) => a.type === 'expense').d || 0;
+    Object.assign(d, { type: 'rata', debtId: f.debtId, payId: f.payId, capital: cap / 100, interest: int / 100 });
+  } else {
+    Object.assign(d, { type: 'avanzata', lines: e.lines.map((l) => ({ acc: l.acc, d: l.d ? l.d / 100 : '', c: l.c ? l.c / 100 : '' })) });
+  }
+  const m = modal('Registrazione', '<div class="draft"></div>', { wide: true });
+  if (!app.ledger.canEditDate(e.date)) {
+    m.el.innerHTML = `<p class="banner info">L'esercizio ${yearOf(e.date)} è chiuso: la registrazione è in sola lettura. Per correggerla registra una rettifica nell'anno in corso o riapri l'esercizio.</p>
+      ${e.lines.map((l) => `<div class="row between"><span>${esc(accName(l.acc))}</span><span>${l.d ? 'Dare ' + eur(l.d) : 'Avere ' + eur(l.c)}</span></div>`).join('')}`;
+    return;
+  }
+  draftForm($('.draft', m.el), d, () => { m.close(); render(); }, m.close);
+}
+
+function viewMovimenti(v) {
+  const F = app.filter;
+  const years = yearsRange();
+  let list = app.ledger.entriesSorted().reverse().filter((e) => yearOf(e.date) === Number(F.year));
+  if (F.month) list = list.filter((e) => Number(e.date.slice(5, 7)) === Number(F.month));
+  if (F.acc) list = list.filter((e) => e.lines.some((l) => l.acc === F.acc));
+  if (F.deductible) list = list.filter((e) => e.deductible);
+  if (F.q) { const q = F.q.toLowerCase(); list = list.filter((e) => (e.desc || '').toLowerCase().includes(q) || e.lines.some((l) => accName(l.acc).toLowerCase().includes(q))); }
+  const totIn = list.reduce((s, e) => s + (entrySummary(e).kind === 'in' ? entrySummary(e).amount : 0), 0);
+  const totOut = list.reduce((s, e) => s + (entrySummary(e).kind === 'out' ? entrySummary(e).amount : 0), 0);
+  v.innerHTML = `<section class="card filters">
+      <div class="grid3">
+        <label>Anno<select id="fy">${years.map((y) => `<option ${y === Number(F.year) ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+        <label>Mese<select id="fm"><option value="">Tutti</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(F.month) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+        <label>Conto<select id="fa">${accountOptions(() => true, F.acc, { empty: true })}</select></label>
+      </div>
+      <div class="row"><input id="fq" class="grow" placeholder="Cerca" value="${esc(F.q)}"><label class="check"><input type="checkbox" id="fd" ${F.deductible ? 'checked' : ''}> Solo 730</label></div>
+      <div class="row between small"><span>${list.length} movimenti</span><span><span class="in">+${eur(totIn)}</span> · <span class="out">${eur(-totOut)}</span></span></div>
+      <div class="row"><button class="link" id="csv">Esporta questi movimenti (CSV)</button></div>
+    </section>
+    <section id="list">${entryList(list)}</section>`;
+  const set = (k, val) => { F[k] = val; viewMovimenti(v); };
+  $('#fy').onchange = (e) => set('year', e.target.value);
+  $('#fm').onchange = (e) => set('month', e.target.value);
+  $('#fa').onchange = (e) => set('acc', e.target.value);
+  $('#fd').onchange = (e) => set('deductible', e.target.checked);
+  let t; $('#fq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { F.q = e.target.value; const pos = e.target.selectionStart; viewMovimenti(v); const n = $('#fq'); n.focus(); n.setSelectionRange(pos, pos); }, 250); };
+  $('#csv').onclick = () => exportCSV(list);
+  if (!v.dataset.bound) { bindEntryList(v); v.dataset.bound = '1'; }
+}
+
+function yearsRange() {
+  const first = yearOf(app.ledger.firstDate());
+  const cur = new Date().getFullYear();
+  const out = [];
+  for (let y = cur; y >= Math.min(first, cur); y--) out.push(y);
+  return out;
+}
+
+// ---------------- Bilancio ----------------
+function periodFor(year) {
+  const cur = new Date().getFullYear();
+  const asOf = app.asOf && yearOf(app.asOf) === year ? app.asOf : year === cur ? today() : `${year}-12-31`;
+  return { from: `${year}-01-01`, to: asOf };
+}
+function prevPeriod(p) {
+  const y = yearOf(p.from) - 1;
+  const md = p.to.slice(5);
+  const to = md === '02-29' ? `${y}-02-28` : `${y}-${md}`;
+  return { from: `${y}-01-01`, to };
+}
+
+// Scelta di esercizio, data e confronto: comune a Bilancio e Indici.
+function periodControls(v, again) {
+  const years = yearsRange();
+  if (!years.includes(app.year)) app.year = years[0];
+  const p = periodFor(app.year);
+  const pp = prevPeriod(p);
+  const hasPrev = app.ledger.firstDate() <= pp.to && app.compare;
+  const html = `<section class="card filters">
+      <div class="grid3">
+        <label>Esercizio<select id="by">${years.map((y) => `<option ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select></label>
+        <label>Situazione al<input type="date" id="bd" value="${p.to}" min="${p.from}" max="${app.year}-12-31"></label>
+        <label class="check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}> Confronta ${app.year - 1}</label>
+      </div>
+      <p class="small muted">${app.ledger.isClosed(app.year) ? `Esercizio chiuso.` : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se oggi fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`}</p>
+    </section>`;
+  const bind = () => {
+    $('#by').onchange = (e) => { app.year = Number(e.target.value.slice(0, 4)); app.asOf = null; again(); };
+    $('#bd').onchange = (e) => { app.asOf = e.target.value || null; again(); };
+    $('#bc').onchange = (e) => { app.compare = e.target.checked; again(); };
+  };
+  return { p, pp: hasPrev ? pp : null, html, bind };
+}
+
+function viewIndici(v) {
+  const { p, pp, html, bind } = periodControls(v, () => viewIndici(v));
+  v.innerHTML = `${html}<section id="ind"></section>`;
+  bind();
+  repInd($('#ind'), p, pp);
+}
+
+function viewBilancio(v) {
+  const years = yearsRange();
+  if (!years.includes(app.year)) app.year = years[0];
+  const p = periodFor(app.year);
+  const pp = prevPeriod(p);
+  const hasPrev = app.ledger.firstDate() <= pp.to && app.compare;
+  if (app.report === 'ind') app.report = 'ce';
+  const R = [['ce', 'Conto economico'], ['sp', 'Stato patrimoniale'], ['rf', 'Rendiconto'], ['mesi', 'Mesi']];
+  v.innerHTML = `<section class="card filters">
+      <div class="grid3">
+        <label>Esercizio<select id="by">${years.map((y) => `<option ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select></label>
+        <label>Situazione al<input type="date" id="bd" value="${p.to}" min="${p.from}" max="${app.year}-12-31"></label>
+        <label class="check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}> Confronta ${app.year - 1}</label>
+      </div>
+      <p class="small muted">${app.ledger.isClosed(app.year) ? `Esercizio chiuso.` : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se oggi fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`}</p>
+    </section>
+    <div class="seg wide">${R.map(([k, l]) => `<button data-r="${k}" class="${app.report === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <section id="rep" class="card report"></section>`;
+  $('#by').onchange = (e) => { app.year = Number(e.target.value.slice(0, 4)); app.asOf = null; viewBilancio(v); };
+  $('#bd').onchange = (e) => { app.asOf = e.target.value || null; viewBilancio(v); };
+  $('#bc').onchange = (e) => { app.compare = e.target.checked; viewBilancio(v); };
+  $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) { app.report = b.dataset.r; viewBilancio(v); } };
+  const rep = $('#rep');
+  const draw = () => ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, hasPrev ? pp : null);
+  draw();
+  rep.onclick = (e) => {
+    const t = e.target.closest('[data-toggle]');
+    if (t) { const k = t.dataset.toggle; if (app.open.has(k)) app.open.delete(k); else app.open.add(k); app.expandAll = false; return draw(); }
+    if (e.target.closest('[data-expandall]')) { app.expandAll = !app.expandAll; if (!app.expandAll) app.open.clear(); return draw(); }
+    const m = e.target.closest('[data-schema]');
+    if (m) { app.schema = m.dataset.schema; return draw(); }
+    const a = e.target.closest('[data-acc]');
+    if (a) { Object.assign(app.filter, { year: app.year, month: '', acc: a.dataset.acc, q: '', deductible: false }); app.tab = 'movimenti'; render(); }
+  };
+}
+
+const cols = (cur, prev, has) => `<td class="num">${eur(cur)}</td>${has ? `<td class="num muted">${eur(prev)}</td>` : ''}`;
+function head(p, pp, label = '') {
+  return `<thead><tr><th>${label}</th><th class="num">${fdate(p.to).slice(0, 5)}/${yearOf(p.to)}</th>${pp ? `<th class="num">${fdate(pp.to).slice(0, 5)}/${yearOf(pp.to)}</th>` : ''}</tr></thead>`;
+}
+
+function expandBar(extra = '') {
+  return `<div class="rep-bar">${extra}<span class="grow"></span><button class="link" data-expandall>${app.expandAll ? 'Comprimi tutto' : 'Espandi tutto'}</button></div>`;
+}
+
+// Voce di riepilogo apribile: mostra il totale e, se aperta, i conti che la compongono.
+function voceRows(key, label, cur, prev, has, rowsCur, rowsPrev, sign = 1, cls = '') {
+  if (!cur && !prev) return '';
+  const open = app.expandAll || app.open.has(key);
+  const amt = (rows, id) => ((rows || []).find((r) => r.acc.id === id) || { amount: 0 }).amount;
+  const names = new Map([...(rowsPrev || []), ...rowsCur].map((r) => [r.acc.id, r.acc.name + (r.estimated ? ' · stimata' : '')]));
+  const ids = [...new Set([...rowsCur.map((r) => r.acc.id), ...(rowsPrev || []).map((r) => r.acc.id)])].sort((a, b) => Math.abs(amt(rowsCur, b)) - Math.abs(amt(rowsCur, a)));
+  const real = (id) => { const a = app.state.accounts.get(id); return a ? `data-acc="${id}"` : ''; };
+  return `<tr class="voce ${cls} ${open ? 'open' : ''}" data-toggle="${key}"><td><span class="chev" aria-hidden="true"></span>${esc(label)}${has ? pctChange(cur, prev) : ''}</td>${cols(sign * cur, sign * prev, has)}</tr>` +
+    (open ? ids.map((id) => `<tr class="acc sub ${real(id) ? '' : 'plain'}" ${real(id)}><td>${esc(names.get(id) || accName(id))}</td>${cols(sign * amt(rowsCur, id), sign * amt(rowsPrev, id), has)}</tr>`).join('') : '');
+}
+
+const schemaSwitch = () => `<div class="seg mini">${[['ricl', 'Riclassificato'], ['cee', 'Civilistico']].map(([k, l]) => `<button data-schema="${k}" class="${app.schema === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+// Conto economico riclassificato a margini: EBITDA, EBIT, EBT, risultato netto, autofinanziamento.
+function repCERicl(el, p, pp) {
+  const c = app.ledger.incomeStatementRicl(p.from, p.to);
+  const o = pp ? app.ledger.incomeStatementRicl(pp.from, pp.to) : null;
+  const has = !!o;
+  const V = (key, label, cur, prev, sign = 1, cls = '') => voceRows('rc:' + key, label, cur.total, prev ? prev.total : 0, has, cur.rows, prev && prev.rows, sign, cls);
+  const total = (label, cur, prev, strong = false, hint = '') => `<tr class="tot ${strong ? 'strong' : ''}"><td>${label}${hint ? `<div class="small muted thin">${hint}</div>` : ''}</td>${cols(cur, prev, has)}</tr>`;
+  const vociCosti = c.voci.map((v) => {
+    const ov = o ? o.voci.find((x) => x.key === v.key) : null;
+    return voceRows('rc:' + v.key, v.label.charAt(0).toUpperCase() + v.label.slice(1), v.total, ov ? ov.total : 0, has, v.rows, ov && ov.rows, -1, 'lvl2');
+  }).join('') + (o ? o.voci.filter((ov) => !c.voci.some((v) => v.key === ov.key)).map((ov) => voceRows('rc:' + ov.key, ov.label, 0, ov.total, has, [], ov.rows, -1, 'lvl2')).join('') : '');
+  el.innerHTML = `${expandBar(schemaSwitch())}<table class="rep ricl">${head(p, pp)}<tbody>
+    ${V('ric', 'Ricavi totali', c.ric, o && o.ric, 1, 'lvl1')}
+    <tr class="grp"><td>Costi totali</td>${cols(-c.costi.total, o ? -o.costi.total : 0, has)}</tr>
+    ${vociCosti}
+    ${total('EBITDA', c.ebitda, o && o.ebitda, true)}
+    ${V('amm', 'Ammortamenti e svalutazioni dei beni', c.amm, o && o.amm, -1, 'lvl1')}
+    ${total('EBIT', c.ebit, o && o.ebit, true)}
+    ${V('patr', 'Gestione degli investimenti (netto)', c.patr, o && o.patr, 1, 'lvl1')}
+    ${V('fin', 'Oneri finanziari', c.oneri, o && o.oneri, -1, 'lvl1')}
+    ${V('rett', 'Rettifiche di valore', c.rett, o && o.rett, 1, 'lvl1')}
+    ${V('nonric', 'Componenti non ricorrenti', c.nonric, o && o.nonric, 1, 'lvl1')}
+    ${total('EBT', c.ebt, o && o.ebt)}
+    ${V('imp', 'Imposte sul reddito', c.imp, o && o.imp, -1, 'lvl1')}
+    ${total('EAT', c.netto, o && o.netto, true)}
+    <tr class="acc plain"><td>+ Poste non monetarie</td>${cols(c.nonMon, o && o.nonMon, has)}</tr>
+    ${total('Autofinanziamento', c.autofin, o && o.autofin)}
+    </tbody></table>
+    <p class="small muted">Gestione degli investimenti: affitti, dividendi, interessi attivi e plusvalenze, al netto dei costi e degli ammortamenti degli immobili a reddito. Rettifiche di valore: rivalutazioni e svalutazioni di titoli e immobili, non realizzate. Tocca una voce per il dettaglio.</p>`;
+}
+
+function repCE(el, p, pp) {
+  if (app.schema !== 'cee') return repCERicl(el, p, pp);
+  const modes = schemaSwitch();
+  const c = app.ledger.incomeStatementCEE(p.from, p.to);
+  const o = pp ? app.ledger.incomeStatementCEE(pp.from, pp.to) : null;
+  const has = !!o;
+  const voce = (k) => {
+    const v = c.voci[k], ov = o ? o.voci[k] : null;
+    return voceRows('ce:' + k, v.label, v.total, ov ? ov.total : 0, has, v.rows, ov && ov.rows, v.sign || 1);
+  };
+  const sec = (label, cur, prev, keys) => {
+    const body = keys.map(voce).join('');
+    return body ? `<tr class="grp"><td>${label}</td>${cols(cur, prev, has)}</tr>${body}` : '';
+  };
+  const total = (label, cur, prev, strong = false) => `<tr class="tot ${strong ? 'strong' : ''}"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  el.innerHTML = `${expandBar(modes)}<table class="rep">${head(p, pp)}<tbody>
+    ${sec('A) Valore della produzione', c.A, o && o.A, ['A1', 'A5'])}
+    ${sec('B) Costi della produzione', c.B, o && o.B, ['B6', 'B7', 'B8', 'B9', 'B10', 'B14'])}
+    ${total('Differenza tra valore e costi della produzione (A − B)', c.diff, o && o.diff, true)}
+    ${sec('C) Proventi e oneri finanziari', c.C, o && o.C, ['C15', 'C16', 'C17'])}
+    ${sec('D) Rettifiche di valore di attività', c.D, o && o.D, ['D18', 'D19'])}
+    ${total('Risultato prima delle imposte (A − B ± C ± D)', c.ante, o && o.ante)}
+    ${voce('E20')}
+    ${total("21) Risultato dell'esercizio", c.risultato, o && o.risultato, true)}
+    </tbody></table>
+    <p class="small muted">Schema del codice civile (art. 2425) adattato a un bilancio personale. Tocca una voce per vedere le categorie che la compongono, poi una categoria per i movimenti.</p>`;
+}
+
+function pctChange(cur, prev) {
+  if (!prev) return '';
+  const d = (cur - prev) / Math.abs(prev);
+  if (Math.abs(d) < 0.005) return '';
+  return ` <span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${fmtN(Math.round(d * 100), 0, '()', '%')}</span>`;
+}
+
+function repSPRicl(el, p, pp) {
+  const s = app.ledger.balanceSheetRicl(p.to);
+  const prevEnd = `${yearOf(p.to) - 1}-12-31`;
+  const has = !!pp && app.ledger.firstDate() <= prevEnd;
+  const o = has ? app.ledger.balanceSheetRicl(prevEnd) : null;
+  const sum = (rows) => rows.reduce((t, r) => t + r.amount, 0);
+  // Attivo: una voce apribile per gruppo di conti.
+  const byGroup = (side, key) => {
+    const groups = [...new Set([...s[side], ...(o ? o[side] : [])].map((r) => r.acc.group))].sort((a, b) => GROUPS[a].order - GROUPS[b].order);
+    return groups.map((g) => {
+      const rc = s[side].filter((r) => r.acc.group === g), rp = o ? o[side].filter((r) => r.acc.group === g) : [];
+      return voceRows(`sr:${key}:${g}`, GROUPS[g].label, sum(rc), sum(rp), has, rc, rp);
+    }).join('');
+  };
+  const plainRows = (side) => {
+    const ids = [...new Set([...s[side], ...(o ? o[side] : [])].map((r) => r.acc.id + '|' + r.acc.name))];
+    return ids.map((k) => {
+      const [id, name] = k.split('|');
+      const f = (sh) => (sh ? (sh[side].find((r) => r.acc.id === id && r.acc.name === name) || { amount: 0 }).amount : 0);
+      const est = (s[side].find((r) => r.acc.id === id && r.acc.name === name) || {}).estimated;
+      return `<tr class="acc lvl2r" ${app.state.accounts.get(id) ? `data-acc="${id}"` : ''}><td>${esc(name)}${est ? ' <span class="small muted">· stimata sulle rate</span>' : ''}</td>${cols(f(s), f(o), has)}</tr>`;
+    }).join('');
+  };
+  const grp = (label, cur, prev) => `<tr class="grp"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  const pnRow = (label, cur, prev) => `<tr class="acc plain lvl2r"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  const h = `<thead><tr><th></th><th class="num">${fdate(p.to)}</th>${has ? `<th class="num">31/12/${yearOf(p.to) - 1}</th>` : ''}</tr></thead>`;
+  const margin = (label, cur, prev, hint) => `<tr class="acc plain"><td>${label}<div class="small muted thin">${hint}</div></td>${cols(cur, prev, has)}</tr>`;
+  el.innerHTML = `${expandBar(schemaSwitch())}<div class="sp">
+    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Attivo</td></tr>
+      ${grp('Attivo corrente', s.totCorr, o && o.totCorr)}${byGroup('corrente', 'c')}
+      ${grp('Attivo non corrente', s.totNonCorr, o && o.totNonCorr)}${byGroup('nonCorrente', 'n')}
+      <tr class="tot strong"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table>
+    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Patrimonio netto e passività</td></tr>
+      ${grp('Patrimonio netto', s.pn.totale, o && o.pn.totale)}
+      ${pnRow('Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
+      ${pnRow('Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
+      ${pnRow("Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
+      ${s.totBreve || (o && o.totBreve) ? grp('Passività a breve termine', s.totBreve, o && o.totBreve) + plainRows('breve') : ''}
+      ${s.totLungo || (o && o.totLungo) ? grp('Passività a lungo termine', s.totLungo, o && o.totLungo) + plainRows('lungo') : ''}
+      <tr class="tot strong"><td>Totale patrimonio netto e passività</td>${cols(s.pn.totale + s.totPassivo, o && o.pn.totale + o.totPassivo, has)}</tr></tbody></table>
+    </div>
+    <table class="rep"><tbody><tr class="head"><td colspan="3">Margini</td></tr>
+      ${margin('Capitale circolante netto', s.ccn, o && o.ccn, 'Attivo corrente meno passività a breve termine')}
+      ${margin('Margine di struttura', s.margineStruttura, o && o.margineStruttura, 'Patrimonio netto meno attivo non corrente')}
+      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Debiti finanziari meno liquidità e investimenti liquidabili (negativa = liquidità netta)')}
+    </tbody></table>
+    ${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}.</p>` : ''}
+    <p class="small muted">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;
+}
+
+function repSP(el, p, pp) {
+  if (app.schema !== 'cee') return repSPRicl(el, p, pp);
+  const s = app.ledger.balanceSheet(p.to);
+  const prevEnd = `${yearOf(p.to) - 1}-12-31`;
+  const has = !!pp && app.ledger.firstDate() <= prevEnd;
+  const o = has ? app.ledger.balanceSheet(prevEnd) : null;
+  const rowsOf = (sheet, side, groups) => (sheet ? sheet[side].filter((g) => groups.includes(g.group)).flatMap((g) => g.rows) : []);
+  const sum = (rows) => rows.reduce((t, r) => t + r.amount, 0);
+  const sub = (side, key, label, groups) => {
+    const rc = rowsOf(s, side, groups), rp = rowsOf(o, side, groups);
+    return { html: voceRows('sp:' + key, label, sum(rc), sum(rp), has, rc, rp), cur: sum(rc), prev: sum(rp) };
+  };
+  let attivo = '';
+  for (const [L, label, subs] of SP_SCHEMA.attivo) {
+    const parts = subs.map(([R, sl, groups]) => sub('attivo', L + R, (R ? R + ') ' : '') + sl, groups));
+    const cur = parts.reduce((t, x) => t + x.cur, 0), prev = parts.reduce((t, x) => t + x.prev, 0);
+    if (!cur && !prev) continue;
+    attivo += `<tr class="grp"><td>${L}) ${esc(label)}</td>${cols(cur, prev, has)}</tr>${parts.map((x) => x.html).join('')}`;
+  }
+  const debParts = SP_SCHEMA.debiti.map(([, sl, groups], i) => sub('passivo', 'D' + i, sl, groups));
+  const pnRow = (label, cur, prev) => `<tr class="acc plain"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  const h = `<thead><tr><th></th><th class="num">${fdate(p.to)}</th>${has ? `<th class="num">31/12/${yearOf(p.to) - 1}</th>` : ''}</tr></thead>`;
+  el.innerHTML = `${expandBar(schemaSwitch())}<div class="sp">
+    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Attivo</td></tr>${attivo}
+      <tr class="tot strong"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table>
+    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Passivo</td></tr>
+      <tr class="grp"><td>A) Patrimonio netto</td>${cols(s.pn.totale, o && o.pn.totale, has)}</tr>
+      ${pnRow('I) Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
+      ${pnRow('VIII) Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
+      ${pnRow("IX) Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
+      ${s.totPassivo || (o && o.totPassivo) ? `<tr class="grp"><td>D) Debiti</td>${cols(s.totPassivo, o && o.totPassivo, has)}</tr>${debParts.map((x) => x.html).join('')}` : ''}
+      <tr class="tot strong"><td>Totale passivo</td>${cols(s.totPassivo + s.pn.totale, o && o.totPassivo + o.pn.totale, has)}</tr></tbody></table>
+    </div>${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}: controlla le registrazioni avanzate.</p>` : ''}
+    <p class="small muted">Schema del codice civile (art. 2424). I beni sono al costo meno gli ammortamenti, titoli e immobili all'ultimo valore registrato. Il confronto è con la chiusura dell'anno precedente. Tocca una voce per il dettaglio.</p>`;
+}
+
+function repRF(el, p, pp) {
+  const c = app.ledger.cashFlow(p.from, p.to);
+  const o = pp ? app.ledger.cashFlow(pp.from, pp.to) : null;
+  const has = !!o;
+  const sec = (key, label) => {
+    const ids = new Set([...c[key].rows.map((r) => r.acc.id), ...(o ? o[key].rows.map((r) => r.acc.id) : [])]);
+    const pr = (id) => (o ? (o[key].rows.find((r) => r.acc.id === id) || { amount: 0 }).amount : 0);
+    const cr = (id) => (c[key].rows.find((r) => r.acc.id === id) || { amount: 0 }).amount;
+    return `<tr class="grp"><td>${label}</td>${cols(c[key].total, o && o[key].total, has)}</tr>` +
+      [...ids].sort((a, b) => cr(b) - cr(a)).map((id) => `<tr class="acc" data-acc="${id}"><td>${esc(accName(id))}</td>${cols(cr(id), pr(id), has)}</tr>`).join('');
+  };
+  el.innerHTML = `<table class="rep">${head(p, pp)}<tbody>
+    <tr class="tot"><td>Liquidità iniziale${c.apertura ? ' (con saldi di apertura)' : ''}</td>${cols(c.iniziale, o && o.iniziale, has)}</tr>
+    ${sec('op', 'A. Flusso della gestione corrente')}
+    ${sec('inv', 'B. Flusso degli investimenti')}
+    ${sec('fin', 'C. Flusso dei finanziamenti')}
+    <tr class="tot"><td>Flusso netto (A+B+C)</td>${cols(c.netto, o && o.netto, has)}</tr>
+    <tr class="tot strong"><td>Liquidità finale</td>${cols(c.finale, o && o.finale, has)}</tr>
+    </tbody></table>${c.quadra ? `<p class="banner warn">Squadratura di ${eur(c.quadra)}.</p>` : ''}
+    <p class="small muted">Movimenti effettivi di conti correnti e contanti (metodo diretto). Le spese con carta di credito diventano flusso quando la carta viene addebitata sul conto. Gestione corrente: entrate e spese di tutti i giorni. Investimenti: acquisti e vendite di case, auto, beni e titoli. Finanziamenti: mutui e prestiti ottenuti o rimborsati.</p>`;
+}
+
+function fmtRatio(r) {
+  if (r.value == null || !isFinite(r.value)) return '—';
+  return fmtVal(r.value, r.fmt);
+}
+function fmtVal(v, fmt) {
+  if (v == null || !isFinite(v)) return '—';
+  if (fmt === 'pct') return fmtN(v * 100, 1, '()', '%');
+  if (fmt === 'mesi') return fmtN(v, 1, '()', ' mesi');
+  if (fmt === 'anni') return fmtN(v, 1, '()', ' anni');
+  if (fmt === 'eur') return fmtN(v, 0, '()', ' €');
+  if (fmt === 'cents') return eur(v);
+  if (fmt === 'n') return fmtN(v, 1);
+  return fmtN(v, 2, '()', '×');
+}
+
+function repInd(el, p, pp) {
+  const ke = (app.state.cfg.ke ?? 12) / 100;
+  const cur = app.ledger.ratios(p.from, p.to, { ke });
+  const prev = pp ? app.ledger.ratios(pp.from, pp.to, { ke }) : null;
+  let html = '', area = '';
+  cur.forEach((r, i) => {
+    if (r.area !== area) { html += `${area ? '</div>' : ''}<h3 class="sec">${esc(r.area)}</h3><div class="ratios">`; area = r.area; }
+    const st = r.value == null ? '' : r.good && r.good(r.value) ? 'good' : r.warn && r.warn(r.value) ? 'warn' : '';
+    html += `<div class="ratio ${st}"><div class="r-label">${esc(r.label)}</div><div class="r-val">${fmtRatio(r)}</div>
+      ${prev ? `<div class="small muted">${yearOf(pp.to)}: ${fmtRatio(prev[i])}</div>` : ''}
+      <button class="link small how" data-how="${i}">Come si calcola</button></div>`;
+  });
+  el.innerHTML = `${html}</div>
+    <p class="small muted">Verde e arancione indicano soglie prudenziali di riferimento, non regole. Gli indici sui flussi si riferiscono al periodo (riportati all'anno dove serve), quelli patrimoniali alla data scelta.</p>`;
+  el.onclick = (e) => {
+    const b = e.target.closest('[data-how]');
+    if (b) howModal(cur[Number(b.dataset.how)], prev && prev[Number(b.dataset.how)], p, pp);
+  };
+}
+
+function howModal(r, pr, p, pp) {
+  const fmtPart = (x) => (x.fmt === 'eur' ? eur(x.value) : fmtVal(x.value, x.fmt));
+  modal(r.label, `<div class="how-val">${fmtRatio(r)}</div>
+    <p class="small muted">Dal ${fdate(p.from)} al ${fdate(p.to)}${pr ? ` · ${yearOf(pp.to)}: ${fmtRatio(pr)}` : ''}</p>
+    <h3>Formula</h3><p class="formula">${esc(r.formula)}</p>
+    <h3>Con i tuoi numeri</h3>
+    <table class="rep how-tab"><tbody>${r.parts.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${fmtPart(x)}</td></tr>`).join('')}</tbody></table>
+    ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ''}
+    <h3>Come leggerlo</h3><p>${esc(r.meaning)}</p>${r.scale ? `<p class="small muted">${esc(r.scale)}</p>` : ''}`);
+}
+
+function repMesi(el, p) {
+  const rows = app.ledger.monthly(yearOf(p.from), p.to);
+  const max = Math.max(1, ...rows.map((r) => Math.max(r.ricavi, r.costi)));
+  const tot = rows.reduce((a, r) => ({ ricavi: a.ricavi + r.ricavi, costi: a.costi + r.costi, ebitda: a.ebitda + r.ebitda, netto: a.netto + r.netto }), { ricavi: 0, costi: 0, ebitda: 0, netto: 0 });
+  el.innerHTML = `<div class="bars">${rows.map((r) => `<div class="bar-row"><span class="m">${MONTHS[r.month]}</span>
+      <div class="bar-col"><div class="bar in" style="width:${(r.ricavi / max) * 100}%"></div><div class="bar out" style="width:${(r.costi / max) * 100}%"></div></div>
+      <span class="num ${r.ebitda >= 0 ? 'in' : 'out'}">${eur(r.ebitda)}</span></div>`).join('')}</div>
+    <div class="legend small"><span><i class="sw in"></i>Ricavi totali</span><span><i class="sw out"></i>Costi totali</span><span>a destra: EBITDA del mese</span></div>
+    <table class="rep mesi"><thead><tr><th>Mese</th><th class="num">Ricavi</th><th class="num">Costi</th><th class="num">EBITDA</th><th class="num">EAT</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${MONTHS[r.month]}</td><td class="num">${num(r.ricavi)}</td><td class="num">${num(r.costi)}</td><td class="num">${num(r.ebitda)}</td><td class="num">${num(r.netto)}</td></tr>`).join('')}
+    <tr class="tot strong"><td>Totale</td><td class="num">${num(tot.ricavi)}</td><td class="num">${num(tot.costi)}</td><td class="num">${num(tot.ebitda)}</td><td class="num">${num(tot.netto)}</td></tr></tbody></table>
+    <p class="small muted">L'EAT include ammortamenti, gestione degli investimenti, oneri finanziari, rettifiche e imposte di ciascun mese.</p>`;
+}
+
+// ---------------- Conti ----------------
+function viewConti(v) {
+  const t = today();
+  const yStart = `${new Date().getFullYear()}-01-01`;
+  const bal = app.ledger.balances(null, t);
+  const ytd = app.ledger.balances(yStart, t);
+  const groups = Object.keys(GROUPS).filter((g) => !GROUPS[g].virtual)
+    .sort((a, b) => Object.keys(TYPES).indexOf(GROUPS[a].type) - Object.keys(TYPES).indexOf(GROUPS[b].type) || GROUPS[a].order - GROUPS[b].order);
+  let html = `<section class="row wrap"><button class="btn primary" id="newacc">+ Nuovo conto o bene</button><button class="btn" id="opening">Saldi di apertura</button></section>`;
+  let lastType = '';
+  for (const g of groups) {
+    const list = app.ledger.accountsAll().filter((a) => a.group === g && !a.virtual).sort((a, b) => (a.code || '').localeCompare(b.code || ''));
+    if (!list.length) continue;
+    const type = GROUPS[g].type;
+    if (type !== lastType) { html += `<h3 class="sec">${TYPES[type]}${['income', 'expense'].includes(type) ? ' · da inizio anno' : ' · oggi'}</h3>`; lastType = type; }
+    html += `<section class="card list"><div class="list-head">${esc(GROUPS[g].label)}</div>${list.map((a) => {
+      const raw = ['income', 'expense'].includes(type) ? ytd.get(a.id) || 0 : bal.get(a.id) || 0;
+      const shown = ['liability', 'equity', 'income'].includes(type) ? -raw : raw;
+      return `<button class="list-row ${a.archived ? 'archived' : ''}" data-acc="${a.id}"><span>${esc(a.name)}<span class="small muted">${a.depr ? ` · ammortamento ${a.depr.years} anni` : ''}${a.fixed ? ' · fisso' : ''}${a.archived ? ' · archiviato' : ''}</span></span><span class="num">${eur(shown)}</span></button>`;
+    }).join('')}</section>`;
+  }
+  v.innerHTML = html;
+  $('#newacc').onclick = () => accountForm(null);
+  $('#opening').onclick = () => openingWizard();
+  v.onclick = (e) => { const b = e.target.closest('[data-acc]'); if (b) accountForm(app.state.accounts.get(b.dataset.acc)); };
+}
+
+function accountForm(acc) {
+  const isNew = !acc;
+  const a = acc ? { ...acc } : { group: 'liquidita' };
+  const groupOpts = Object.keys(GROUPS).filter((g) => !GROUPS[g].virtual).map((g) => `<option value="${g}" ${a.group === g ? 'selected' : ''}>${TYPES[GROUPS[g].type]} · ${GROUPS[g].label}</option>`).join('');
+  const used = !isNew && app.ledger.entriesSorted().some((e) => e.lines.some((l) => l.acc === a.id));
+  const valuable = ['investimenti', 'immobili', 'veicoli', 'beni', 'crediti'].includes(a.group);
+  const m = modal(isNew ? 'Nuovo conto o bene' : a.name, `<form class="form" id="af">
+    <label>Nome<input name="name" value="${esc(a.name || '')}" required placeholder="Es. Casa di Milano, Mutuo Intesa, Carta Amex"></label>
+    <label>Tipo<select name="group" ${used ? 'disabled' : ''}>${groupOpts}</select></label>
+    <div class="grid2"><label>Codice<input name="code" value="${esc(a.code || '')}" placeholder="facoltativo"></label>
+    <label data-show="depr">Ammortamento (anni)<input name="years" inputmode="numeric" value="${a.depr ? a.depr.years : ''}" placeholder="0 = nessuno"></label></div>
+    <div data-show="exp"><label class="check"><input type="checkbox" name="fixed" ${a.fixed ? 'checked' : ''}> Costo fisso (ricorrente)</label>
+    <label class="check"><input type="checkbox" name="deductible" ${a.deductible ? 'checked' : ''}> Di solito detraibile (730)</label></div>
+    <label data-show="cee">Voce del conto economico (civilistico)<select name="cee"></select></label>
+    <label data-show="area">Area di gestione (riclassificato)<select name="area"><option value="corr">Gestione corrente (lavoro e vita quotidiana)</option><option value="patr" ${areaOf(a) === 'patr' ? 'selected' : ''}>Gestione degli investimenti (a reddito)</option></select></label>
+    <label class="check" data-show="cur"><input type="checkbox" name="current" ${isCurrentAsset(a) ? 'checked' : ''}> Attivo corrente (liquidabile entro 12 mesi)</label>
+    <label data-show="short">Quota capitale da rimborsare entro 12 mesi (€)<input name="short" inputmode="decimal" value="${a.shortTerm != null ? inputNum(a.shortTerm) : ''}" placeholder="vuoto = stima automatica dalle rate"></label>
+    <label data-show="kw">Parole chiave per il riconoscimento<input name="kw" value="${esc([...(a.keywords || []), ...(a.userKeywords || [])].join(', '))}" placeholder="separate da virgola"></label>
+    ${isNew ? `<div data-show="bs" class="grid2"><label>Saldo o valore iniziale (€)<input name="opening" inputmode="decimal" placeholder="0,00"></label><label>Alla data<input type="date" name="odate" value="${today()}"></label></div>
+      <p data-show="bs" class="small muted">Per un debito (mutuo, carta) indica il residuo da rimborsare. Il valore entra nel patrimonio iniziale.</p>` : ''}
+    ${!isNew && !used ? '' : ''}
+    <div class="actions">${!isNew ? `<button type="button" class="btn ${used ? '' : 'danger'}" data-arch>${used ? (a.archived ? 'Ripristina' : 'Archivia') : 'Elimina'}</button>` : ''}
+      ${!isNew && valuable ? '<button type="button" class="btn" data-val>Aggiorna valore</button>' : ''}
+      ${!isNew ? '<button type="button" class="btn" data-mov>Movimenti</button>' : ''}<span class="grow"></span>
+      <button type="submit" class="btn primary">Salva</button></div></form>`);
+  const f = $('#af', m.el);
+  const vis = () => {
+    const g = f.group.value, T = GROUPS[g].type;
+    $$('[data-show]', f).forEach((x) => {
+      const k = x.dataset.show;
+      x.hidden = !((k === 'depr' && ['immobili', 'veicoli', 'beni'].includes(g)) || (k === 'exp' && T === 'expense') || (['kw', 'cee'].includes(k) && ['income', 'expense'].includes(T)) || (k === 'bs' && ['asset', 'liability'].includes(T))
+        || (k === 'area' && (['income', 'expense'].includes(T) || ['immobili', 'veicoli', 'beni'].includes(g)) && !['rivalutazioni', 'svalutazioni', 'straord_att', 'straord_pass', 'imposte'].includes(g))
+        || (k === 'cur' && ['investimenti', 'crediti'].includes(g)) || (k === 'short' && g === 'debiti_lungo'));
+    });
+    if (['income', 'expense'].includes(T)) {
+      const list = T === 'income' ? CEE_INCOME : CEE_EXPENSE;
+      const cur = list.includes(f.cee.value) ? f.cee.value : ceeOf({ ...a, group: g });
+      f.cee.innerHTML = list.map((k) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${k[0]}) ${esc(CEE[k].label)}</option>`).join('');
+    }
+  };
+  f.group.onchange = vis; vis();
+  m.el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-mov]')) { Object.assign(app.filter, { year: new Date().getFullYear(), month: '', acc: a.id, q: '', deductible: false }); app.tab = 'movimenti'; m.close(); render(); }
+    if (e.target.closest('[data-val]')) { m.close(); valuationForm(a); }
+    if (e.target.closest('[data-arch]')) {
+      if (used) { await persistAccount({ ...acc, archived: !acc.archived }); }
+      else if (await confirmBox('Elimina conto', `Eliminare «${esc(a.name)}»?`, 'Elimina', true)) { await app.store.remove('acc:' + a.id); app.state.accounts.delete(a.id); changed(); }
+      m.close(); render();
+    }
+  });
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const group = f.group.value;
+    const out = { ...(acc || {}), id: a.id || 'a_' + uid().slice(0, 8), name: f.name.value.trim(), code: f.code.value.trim(), group, type: GROUPS[group].type };
+    const years = Number(f.years.value);
+    if (['immobili', 'veicoli', 'beni'].includes(group) && years > 0) out.depr = { years }; else delete out.depr;
+    out.fixed = out.type === 'expense' && f.fixed.checked;
+    out.deductible = out.type === 'expense' && f.deductible.checked;
+    const kws = f.kw.value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    out.keywords = kws; delete out.userKeywords;
+    if (['income', 'expense'].includes(out.type)) out.cee = f.cee.value; else delete out.cee;
+    if (!$('[data-show=area]', f).hidden) out.area = f.area.value; else delete out.area;
+    if (['investimenti', 'crediti'].includes(group)) out.current = f.current.checked; else delete out.current;
+    if (group === 'debiti_lungo' && f.short.value.trim() !== '' && !isNaN(parseAmount(f.short.value))) out.shortTerm = toCents(parseAmount(f.short.value)); else delete out.shortTerm;
+    if (!out.name) return toast('Inserisci un nome', 'err');
+    await persistAccount(out);
+    if (isNew && f.opening && parseAmount(f.opening.value) > 0) {
+      const entry = makeEntry({ id: uid(), date: f.odate.value || today(), desc: 'Apertura ' + out.name, lines: openingLines({ [out.id]: toCents(parseAmount(f.opening.value)) }, app.ledger), source: 'apertura' });
+      const errs = validateEntry(entry, app.ledger);
+      if (errs.length) toast(errs.join(' · '), 'err'); else await persistEntry(entry);
+    }
+    toast('Salvato'); m.close(); render();
+  };
+}
+
+function valuationForm(a) {
+  const t = today();
+  const m = modal('Aggiorna valore: ' + a.name, `<form class="form" id="vf">
+    <label>Alla data<input type="date" name="date" value="${t}"></label>
+    <p>Valore contabile attuale: <b id="book"></b></p>
+    <label>Valore di mercato (€)<input name="value" inputmode="decimal" required></label>
+    <p class="small muted">La differenza viene registrata come rivalutazione o svalutazione nel conto economico, separata dal risparmio della gestione corrente.</p>
+    <div class="actions"><span class="grow"></span><button class="btn primary" type="submit">Registra</button></div></form>`);
+  const f = $('#vf', m.el);
+  const upd = () => { $('#book', m.el).textContent = eur(app.ledger.balanceOf(a.id, f.date.value || t)); };
+  f.date.onchange = upd; upd();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const book = app.ledger.balanceOf(a.id, f.date.value);
+    const mv = toCents(parseAmount(f.value.value));
+    if (isNaN(mv)) return toast('Valore non valido', 'err');
+    const lines = valuationLines(a.id, book, mv);
+    if (!lines.length) { m.close(); return toast('Nessuna differenza'); }
+    const entry = makeEntry({ id: uid(), date: f.date.value, desc: 'Valutazione ' + a.name, lines, source: 'valutazione' });
+    const errs = validateEntry(entry, app.ledger);
+    if (errs.length) return toast(errs.join(' · '), 'err');
+    await persistEntry(entry);
+    toast('Valore aggiornato'); m.close(); render();
+  };
+}
+
+function openingWizard(first = false) {
+  const list = accs().filter((a) => isBS(a)).sort((a, b) => (GROUPS[a.group].type === 'liability') - (GROUPS[b.group].type === 'liability') || GROUPS[a.group].order - GROUPS[b.group].order);
+  const m = modal('Situazione di partenza', `${first ? '<p><b>Archivio creato.</b> Ora la fotografia di partenza: puoi farla adesso o più tardi da Conti.</p>' : ''}
+    <p class="small muted">Indica i saldi a una data (per esempio oggi o il 1° gennaio). Per i beni usa il valore attuale stimato, per i debiti il residuo da rimborsare. Lascia vuoto ciò che non hai: i conti che mancano (case, mutui, altre carte) li aggiungi con «+ Nuovo conto».</p>
+    <form class="form" id="of"><label>Data dei saldi<input type="date" name="date" value="${today()}"></label>
+    ${list.map((a) => `<div class="op-row"><span>${esc(a.name)}<span class="small muted"> · ${esc(GROUPS[a.group].label)}</span></span><input inputmode="decimal" name="${a.id}" placeholder="0,00"></div>`).join('')}
+    <div class="actions"><button type="button" class="btn" data-new>+ Nuovo conto</button><span class="grow"></span><button class="btn primary" type="submit">Registra saldi</button></div></form>`, { wide: true });
+  const f = $('#of', m.el);
+  $('[data-new]', m.el).onclick = () => { m.close(); accountForm(null); };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const bals = {};
+    for (const a of list) { const v = parseAmount(f[a.id].value); if (v > 0) bals[a.id] = toCents(v); }
+    if (!Object.keys(bals).length) return toast('Nessun saldo inserito', 'err');
+    const entry = makeEntry({ id: uid(), date: f.date.value, desc: 'Saldi di apertura', lines: openingLines(bals, app.ledger), source: 'apertura' });
+    const errs = validateEntry(entry, app.ledger);
+    if (errs.length) return toast(errs.join(' · '), 'err');
+    await persistEntry(entry);
+    toast('Situazione di partenza registrata'); m.close(); render();
+  };
+}
+
+// ---------------- Chiusura dell'esercizio ----------------
+function closingWizard(year) {
+  const end = `${year}-12-31`;
+  if (end > today()) return toast(`L'esercizio ${year} si può chiudere dal 31/12/${year}`, 'err');
+  for (let y = yearOf(app.ledger.firstDate()); y < year; y++) if (!app.ledger.isClosed(y)) return toast(`Chiudi prima l'esercizio ${y}`, 'err');
+  const cash = accs().filter((a) => ['liquidita', 'debiti_breve'].includes(a.group));
+  const vals = accs().filter((a) => ['investimenti', 'immobili'].includes(a.group));
+  const sb = (a) => { const b = app.ledger.balanceOf(a.id, end); return a.type === 'liability' ? -b : b; };
+  const m = modal(`Chiusura esercizio ${year}`, `<form class="form" id="cf">
+    <h3>1. Quadratura con banca e carte al 31/12/${year}</h3>
+    <p class="small muted">Confronta con gli estratti conto. Se c'è una differenza, viene registrata come sopravvenienza.</p>
+    ${cash.map((a) => `<div class="op-row"><span>${esc(a.name)}<span class="small muted"> · contabile ${eur(sb(a))}</span></span><input inputmode="decimal" name="c_${a.id}" value="${inputNum(sb(a))}"></div>`).join('')}
+    <h3>2. Valutazioni al 31/12/${year}</h3>
+    <p class="small muted">Valore di mercato di titoli e immobili (estratto titoli, stima). Le differenze diventano rivalutazioni o svalutazioni.</p>
+    ${vals.length ? vals.map((a) => `<div class="op-row"><span>${esc(a.name)}<span class="small muted"> · contabile ${eur(sb(a))}</span></span><input inputmode="decimal" name="v_${a.id}" value="${inputNum(sb(a))}"></div>`).join('') : '<p class="small muted">Nessun titolo o immobile.</p>'}
+    <h3>3. Riepilogo</h3>
+    <div id="sum"></div>
+    <label class="check"><input type="checkbox" name="ok"> Ho controllato: chiudi l'esercizio e bloccalo in sola lettura</label>
+    <div class="actions"><span class="grow"></span><button class="btn primary" type="submit">Chiudi ${year}</button></div></form>`, { wide: true });
+  const ce = app.ledger.incomeStatement(`${year}-01-01`, end);
+  $('#sum', m.el).innerHTML = `<p>Risultato dell'esercizio prima delle rettifiche: <b>${eur(ce.risultato)}</b><br>Risparmio della gestione corrente: <b>${eur(ce.margine)}</b></p>`;
+  const f = $('#cf', m.el);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!f.ok.checked) return toast('Spunta la conferma', 'err');
+    const lines = [];
+    for (const a of cash) {
+      const real = toCents(parseAmount(f['c_' + a.id].value));
+      const book = sb(a);
+      if (isNaN(real) || real === book) continue;
+      const diff = real - book; // positivo: più soldi (o meno debito) del previsto
+      const sign = a.type === 'liability' ? -1 : 1;
+      const d = diff * sign;
+      if (d > 0) lines.push({ desc: 'Quadratura ' + a.name, lines: [{ acc: a.id, d }, { acc: 'r_sopr', c: d }] });
+      else lines.push({ desc: 'Quadratura ' + a.name, lines: [{ acc: 'e_sopr', d: -d }, { acc: a.id, c: -d }] });
+    }
+    for (const a of vals) {
+      const mv = toCents(parseAmount(f['v_' + a.id].value));
+      const vl = valuationLines(a.id, sb(a), mv);
+      if (!isNaN(mv) && vl.length) lines.push({ desc: 'Valutazione ' + a.name, lines: vl, source: 'valutazione' });
+    }
+    for (const x of lines) await persistEntry(makeEntry({ id: uid(), date: end, desc: x.desc, lines: x.lines, source: x.source || 'chiusura' }));
+    const ce2 = app.ledger.incomeStatement(`${year}-01-01`, end);
+    const sp2 = app.ledger.balanceSheet(end);
+    const prev = app.state.years.get(String(year));
+    await persistYear({
+      year, closed: true, closedAt: new Date().toISOString(),
+      snapshot: { risultato: ce2.risultato, margine: ce2.margine, ricavi: ce2.ricavi, costi: ce2.costi, attivo: sp2.totAttivo, passivo: sp2.totPassivo, pn: sp2.pn.totale },
+      log: [...((prev && prev.log) || []), { at: new Date().toISOString(), action: 'chiusura' }],
+    });
+    m.close();
+    toast(`Esercizio ${year} chiuso. Il ${year + 1} riparte dai saldi al 31/12.`);
+    render();
+  };
+}
+
+async function reopenYear(year) {
+  const later = app.ledger.closedYears().filter((y) => y > year);
+  if (later.length) return toast(`Riapri prima l'esercizio ${later[later.length - 1]}`, 'err');
+  const m = modal(`Riapri esercizio ${year}`, `<p>Riaprendo l'esercizio potrai modificarne le registrazioni. La riapertura resta annotata nello storico. In alternativa puoi registrare la correzione nell'anno in corso come sopravvenienza.</p>
+    <form class="form" id="rf"><label>Motivo<input name="why" required placeholder="Es. correzione importo rata dicembre"></label>
+    <div class="actions"><span class="grow"></span><button class="btn danger" type="submit">Riapri ${year}</button></div></form>`);
+  $('#rf', m.el).onsubmit = async (e) => {
+    e.preventDefault();
+    const rec = app.state.years.get(String(year));
+    await persistYear({ ...rec, year, closed: false, log: [...(rec.log || []), { at: new Date().toISOString(), action: 'riapertura', reason: e.target.why.value }] });
+    m.close(); toast(`Esercizio ${year} riaperto`); render();
+  };
+}
+
+// ---------------- Altro: impostazioni ----------------
+function viewAltro(v) {
+  const s = app.sync, ai = app.ai, cfg = app.state.cfg;
+  const years = yearsRange().slice().reverse();
+  const lastB = Number(localStorage.getItem(LS_BACKUP) || 0);
+  const mode = localStorage.getItem(LS_RECEIPT) || (aiReady(ai) ? 'ai' : 'local');
+  v.innerHTML = `
+  <section class="card"><h2>Esercizi</h2>
+    ${years.map((y) => {
+      const rec = app.state.years.get(String(y));
+      const closed = app.ledger.isClosed(y);
+      const canClose = !closed && `${y}-12-31` <= today();
+      return `<div class="list-row static"><span><b>${y}</b> <span class="small muted">${closed ? `chiuso il ${fdate(rec.closedAt.slice(0, 10))} · risultato ${eur(rec.snapshot.risultato)}` : 'aperto'}${rec && rec.log && rec.log.some((l) => l.action === 'riapertura') ? ' · riaperto in passato' : ''}</span></span>
+        ${closed ? `<button class="btn sm" data-reopen="${y}">Riapri</button>` : canClose ? `<button class="btn sm primary" data-close="${y}">Chiudi</button>` : '<span class="small muted">chiusura dal 31/12</span>'}</div>`;
+    }).join('')}
+  </section>
+
+  <section class="card"><h2>Database e sincronizzazione</h2>
+    <p class="small muted">Supabase personale (piano gratuito, regione UE). Riceve solo dati cifrati. Istruzioni nel file LEGGIMI.</p>
+    <form class="form" id="sf">
+      <label>URL del progetto<input name="url" value="${esc(s.cfg.url || '')}" placeholder="https://xxxx.supabase.co" autocapitalize="off"></label>
+      <label>Chiave pubblica (anon / publishable)<input name="key" value="${esc(s.cfg.key || '')}" autocapitalize="off"></label>
+      ${s.loggedIn ? `<p>Collegato come <b>${esc(s.cfg.session.email || '')}</b>${s.cfg.lastSync ? ` · ultima sincronizzazione ${ago(s.cfg.lastSync)}` : ''}</p>
+        ${app.syncStatus.state === 'err' ? `<p class="banner warn small">${esc(app.syncStatus.msg)}</p>` : ''}
+        <div class="actions"><button type="button" class="btn" data-signout>Scollega</button><span class="grow"></span><button type="button" class="btn primary" data-syncnow>Sincronizza ora</button></div>`
+      : `<div class="grid2"><label>Email<input name="email" type="email" autocapitalize="off"></label><label>Password del database<input name="pw" type="password"></label></div>
+        <div class="actions"><button type="button" class="btn" data-signup>Crea utente</button><span class="grow"></span><button type="button" class="btn primary" data-signin>Accedi e sincronizza</button></div>`}
+    </form>
+  </section>
+
+  <section class="card"><h2>Lettura con AI</h2>
+    <p class="small muted">Facoltativa. Usi la tua chiave API e paghi a consumo il fornitore che scegli. La chiave resta solo su questo dispositivo. Al fornitore arriva solo la frase o la foto dello scontrino, mai il bilancio.</p>
+    <form class="form" id="aif">
+      <label>Fornitore<select name="provider">${Object.entries(PROVIDERS).map(([k, p]) => `<option value="${k}" ${ai.provider === k ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+      <div data-ai><label>Chiave API<input name="key" type="password" value="${esc(ai.key || '')}" autocomplete="off"></label>
+      <div class="grid2"><label>Modello<input name="model" value="${esc(ai.model || '')}" placeholder="${esc((PROVIDERS[ai.provider] || {}).model || '')}"></label>
+      <label data-base>Indirizzo API<input name="base" value="${esc(ai.base || '')}" placeholder="https://…/v1"></label></div>
+      <label>Scontrini<select name="receipt"><option value="ai" ${mode === 'ai' ? 'selected' : ''}>Con AI (più preciso)</option><option value="local" ${mode === 'local' ? 'selected' : ''}>OCR locale (la foto non esce dal telefono)</option></select></label></div>
+      <div class="actions"><button type="button" class="btn" data-test>Prova</button><span class="grow"></span><button type="submit" class="btn primary">Salva</button></div>
+    </form>
+  </section>
+
+  <section class="card"><h2>Aspetto</h2>
+    <label>Colori<select id="theme">${THEMES.map(([k, l]) => `<option value="${k}" ${themeMode() === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="small muted">${(() => { const t = sunTimes(new Date()); return `Oggi chiaro dalle ${hhmm(t.rise)} alle ${hhmm(t.set)}, scuro di notte (orari calcolati per il centro Italia). «Come iPhone / Mac» segue l'aspetto del sistema: su iPhone, con Aspetto «Automatico», cambia anch'esso al tramonto.`; })()}</p>
+  </section>
+
+  <section class="card"><h2>Preferenze</h2>
+    <form class="form" id="pf">
+      <label>Pagamento predefinito per le spese<select name="pay">${accountOptions(isPay, cfg.defaultPayment || 'carta')}</select></label>
+      <label>Prospetti da mostrare per primi<select name="schema"><option value="ricl" ${(cfg.schema || 'ricl') === 'ricl' ? 'selected' : ''}>Riclassificati (EBITDA, EBIT, attivo corrente…)</option><option value="cee" ${cfg.schema === 'cee' ? 'selected' : ''}>Civilistici (schema del codice civile)</option></select></label>
+      <label>Costo del capitale proprio per l'EVA (%)<input name="ke" inputmode="decimal" value="${fmtDec(cfg.ke ?? 12)}"></label>
+      <label>Soglia per chiedere «spesa o bene durevole?» (€)<input name="thr" inputmode="decimal" value="${cfg.durableThreshold ?? 500}"></label>
+      <div class="actions"><span class="grow"></span><button class="btn primary" type="submit">Salva</button></div>
+    </form>
+  </section>
+
+  <section class="card"><h2>Backup ed esportazione</h2>
+    <p class="small muted">${lastB ? 'Ultimo backup ' + ago(lastB) : 'Nessun backup ancora'}. Il backup è cifrato: su iPhone scegli «Salva su File» → iCloud Drive.</p>
+    <div class="actions wrap"><button class="btn primary" data-backup>Salva backup cifrato</button><label class="btn">Ripristina backup<input type="file" accept=".json,application/json" hidden data-restore></label></div>
+    <div class="actions wrap"><button class="btn" data-csv>Tutte le scritture (CSV)</button><button class="btn" data-json>Dati leggibili (JSON)</button></div>
+    <p class="small muted">CSV e JSON leggibili non sono cifrati: conservali con cura. Il formato è standard (partita doppia) e si apre con Excel, Numbers o qualunque altro software.</p>
+  </section>
+
+  <section class="card"><h2>Sicurezza</h2>
+    <p class="small muted">Archivio cifrato con AES-256-GCM, chiave derivata dalla password (PBKDF2, 310.000 iterazioni). L'app si blocca dopo 15 minuti in background.</p>
+    <div class="actions wrap"><button class="btn" data-lock>Blocca ora</button><button class="btn danger" data-wipe>Cancella dati da questo dispositivo</button></div>
+  </section>
+  <p class="center small muted">Bilancio personale ${VERSION} · i tuoi dati, il tuo codice</p>`;
+
+  // Esercizi
+  v.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closingWizard(Number(b.dataset.close))));
+  v.querySelectorAll('[data-reopen]').forEach((b) => (b.onclick = () => reopenYear(Number(b.dataset.reopen))));
+
+  // Sync
+  const sf = $('#sf');
+  const saveServer = () => {
+    const changedServer = sf.url.value.trim().replace(/\/+$/, '') !== (s.cfg.url || '');
+    s.setServer(sf.url.value.trim(), sf.key.value.trim());
+    if (changedServer) { delete s.cfg.lastTs; s.save(); }
+  };
+  sf.addEventListener('click', async (e) => {
+    try {
+      if (e.target.closest('[data-signin]')) {
+        saveServer();
+        await s.signIn(sf.email.value.trim(), sf.pw.value);
+        await runSync(true); viewAltro(v);
+      }
+      if (e.target.closest('[data-signup]')) {
+        saveServer();
+        const ok = await s.signUp(sf.email.value.trim(), sf.pw.value);
+        if (ok) { await runSync(true); viewAltro(v); }
+        else toast('Utente creato: conferma l\'email ricevuta, poi premi «Accedi e sincronizza».');
+      }
+      if (e.target.closest('[data-syncnow]')) { saveServer(); await runSync(true); viewAltro(v); }
+      if (e.target.closest('[data-signout]')) { s.signOut(); toast('Database scollegato da questo dispositivo'); viewAltro(v); renderStatus(); }
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  // AI
+  const aif = $('#aif');
+  const aiVis = () => {
+    const p = aif.provider.value;
+    $('[data-ai]', aif).hidden = p === 'none';
+    $('[data-base]', aif).hidden = p !== 'compatible';
+    aif.model.placeholder = (PROVIDERS[p] || {}).model || '';
+  };
+  aif.provider.onchange = aiVis; aiVis();
+  const readAI = () => ({ provider: aif.provider.value, key: aif.key.value.trim(), model: aif.model.value.trim(), base: aif.base.value.trim() });
+  aif.onsubmit = (e) => { e.preventDefault(); app.ai = readAI(); saveAIConfig(app.ai); localStorage.setItem(LS_RECEIPT, aif.receipt.value); toast('Impostazioni AI salvate'); };
+  $('[data-test]', aif).onclick = async () => {
+    try {
+      const r = await aiParse(readAI(), { text: 'ieri benzina 60 euro con carta' }, accs(), today());
+      toast(`Funziona: ${r.desc} · ${r.amount} € · ${accName(r.categoryId)}`);
+    } catch (err) { toast('Errore: ' + err.message, 'err'); }
+  };
+
+  // Aspetto
+  $('#theme').onchange = (e) => { localStorage.setItem(LS_THEME, e.target.value); applyTheme(); };
+
+  // Preferenze
+  $('#pf').onsubmit = async (e) => {
+    e.preventDefault();
+    await persistCfg({ defaultPayment: e.target.pay.value, durableThreshold: parseAmount(e.target.thr.value) || 500, schema: e.target.schema.value, ke: isNaN(parseAmount(e.target.ke.value)) ? 12 : parseAmount(e.target.ke.value) });
+    app.schema = e.target.schema.value;
+    toast('Preferenze salvate');
+  };
+
+  // Backup
+  $('[data-backup]', v).onclick = exportBackup;
+  $('[data-restore]', v).onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const n = await app.store.importBackup(data);
+      app.state = await app.store.loadState(); app.ledger = new Ledger(app.state);
+      toast(`Ripristinati ${n} elementi`); scheduleSync(); render();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('[data-csv]', v).onclick = () => exportCSV(app.ledger.entriesSorted());
+  $('[data-json]', v).onclick = () => {
+    const data = { app: 'bilancio-personale', exported: new Date().toISOString(), accounts: [...app.state.accounts.values()], entries: app.ledger.entriesSorted(), years: [...app.state.years.values()], settings: app.state.cfg };
+    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `bilancio-dati-${today()}.json`);
+  };
+  $('[data-lock]', v).onclick = lockApp;
+  $('[data-wipe]', v).onclick = async () => {
+    if (await confirmBox('Cancella dati da questo dispositivo', 'Vengono cancellati i dati salvati su questo dispositivo. Se il database è collegato o hai un backup, potrai recuperarli. Continuare?', 'Cancella', true)) {
+      await app.store.wipe(); localStorage.removeItem('bp.sync'); app.sync = new Sync(); renderSetup();
+    }
+  };
+}
+
+async function exportBackup() {
+  const data = await app.store.exportBackup();
+  const name = `bilancio-backup-${today()}.json`;
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  try {
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Mac/.test(navigator.userAgent) && 'ontouchend' in document) {
+      await navigator.share({ files: [file], title: 'Backup bilancio' });
+    } else download(blob, name);
+    localStorage.setItem(LS_BACKUP, String(Date.now()));
+    toast('Backup pronto');
+    render();
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message, 'err'); }
+}
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function exportCSV(list) {
+  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const rows = [['Data', 'ID', 'Descrizione', 'Codice conto', 'Conto', 'Tipo conto', 'Dare', 'Avere', 'Origine', 'Competenza mesi', 'Valuta', 'Importo valuta', 'Detraibile'].map(q).join(';')];
+  for (const e of [...list].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+    for (const l of e.lines) {
+      const a = app.ledger.account(l.acc) || {};
+      rows.push([fdate(e.date), e.id, e.desc, a.code, a.name, TYPES[a.type], l.d ? csvNum(l.d) : '', l.c ? csvNum(l.c) : '', e.source, e.spread ? e.spread.months : '', e.fx ? e.fx.cur : '', e.fx ? e.fx.amount : '', e.deductible ? 'sì' : ''].map(q).join(';'));
+    }
+  }
+  download(new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `bilancio-scritture-${today()}.csv`);
+}
+
+boot().catch((e) => { document.getElementById('root').innerHTML = `<p style="padding:2rem">Errore di avvio: ${esc(e.message)}</p>`; });
