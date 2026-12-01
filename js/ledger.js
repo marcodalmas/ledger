@@ -58,7 +58,7 @@ const CEE_BY_ID = {
   e_alim: 'B6', e_carb: 'B6', e_abbigl: 'B6', e_tech: 'B6', e_arredo: 'B6', e_animali: 'B6',
   e_casa: 'B7', e_manut: 'B7', e_rist: 'B7', e_automan: 'B7', e_trasp: 'B7', e_salute: 'B7', e_figli: 'B7', e_sport: 'B7',
   e_svago: 'B7', e_abbon: 'B7', e_viaggi: 'B7', e_assic: 'B7', e_comm: 'B7',
-  e_affitto: 'B8', e_pers: 'B9', amm: 'B10', e_tasse: 'B14', e_regali: 'B14', e_altro: 'B14', e_sopr: 'B14',
+  e_affitto: 'B8', e_pers: 'B9', amm: 'B10', e_tasse: 'B14', e_regali: 'B14', e_altro: 'B14', e_sopr: 'B14', e_donaz: 'B14',
   e_intp: 'C17', e_minus: 'C17', e_sval: 'D19', e_irpef: 'E20',
 };
 const CEE_BY_GROUP = { ricavi: 'A5', proventi_fin: 'C16', rivalutazioni: 'D18', straord_att: 'A5', costi: 'B7', ammortamenti: 'B10', oneri_fin: 'C17', svalutazioni: 'D19', straord_pass: 'B14', imposte: 'E20' };
@@ -140,6 +140,7 @@ export function defaultAccounts() {
     a('e_viaggi', '5530', 'Viaggi e vacanze', 'costi', { keywords: ['hotel', 'albergo', 'vacanza', 'vacanze', 'airbnb', 'booking', 'viaggio', 'resort', 'crociera'] }),
     a('e_tech', '5540', 'Tecnologia', 'costi', { keywords: ['elettronica', 'apple', 'mediaworld', 'unieuro', 'cavo', 'caricatore', 'software', 'app store'] }),
     a('e_regali', '5550', 'Regali', 'costi', { keywords: ['regalo', 'regali', 'compleanno', 'fiori'] }),
+    a('e_donaz', '5570', 'Donazioni ed erogazioni liberali', 'costi', { deductible: true, keywords: ['donazione', 'unicef', 'onlus', 'beneficenza', 'erogazione liberale'] }),
     a('e_animali', '5560', 'Animali', 'costi', { keywords: ['veterinario', 'mangime', 'animali', 'terrario'] }),
     a('e_assic', '5610', 'Assicurazioni', 'costi', { fixed: true, keywords: ['assicurazione', 'polizza', 'rc auto', 'kasko'] }),
     a('e_ired_imp', '5710', 'Immobili a reddito: IMU e imposte', 'costi', { area: 'patr', fixed: true, keywords: ['imu appartamento affittato', 'imu affitto', 'imu immobile locato', 'imu seconda casa'] }),

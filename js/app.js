@@ -8,8 +8,9 @@ import { parseText, parseReceipt, toNumber } from './parse.js';
 import { Store } from './store.js';
 import { Sync } from './sync.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
+import { readPdfLines, isAmex, parseAmex, classify, merchantKey, MARKETPLACE } from './importer.js';
 
-const VERSION = '1.3.3';
+const VERSION = '1.4.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -399,7 +400,7 @@ function viewRegistra(v) {
       </div>
       <div class="row between small muted">
         <span>Lettura: ${aiOn ? `<b>${esc(PROVIDERS[app.ai.provider].label)}</b>` : '<b>locale</b> (senza AI)'}${aiOn ? ` · scontrini con ${mode === 'ai' ? 'AI' : 'OCR locale'}` : ''}</span>
-        <button class="link" id="manual">Inserimento manuale</button>
+        <span><button class="link" id="stmt">Importa estratto conto</button> · <button class="link" id="manual">Inserimento manuale</button></span>
       </div>
     </section>
     <div id="draft"></div>
@@ -421,6 +422,7 @@ function viewRegistra(v) {
   };
   $('#go').onclick = analyze;
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); analyze(); } });
+  $('#stmt').onclick = importWizard;
   $('#manual').onclick = () => showDraft({ type: 'spesa', date: today(), payId: app.state.cfg.defaultPayment || 'carta', currency: 'EUR' });
   $('#photo').onchange = async (e) => {
     const f = e.target.files[0];
@@ -1392,6 +1394,11 @@ function viewAltro(v) {
     </form>
   </section>
 
+  <section class="card"><h2>Importazione estratti conto</h2>
+    <p class="small muted">Carica il PDF dell'estratto della carta: le spese vengono lette su questo dispositivo, classificate e registrate dopo la tua revisione. Formati riconosciuti: American Express.${(app.state.cfg.rules || []).length ? ` Regole imparate: ${(app.state.cfg.rules || []).length}.` : ''}</p>
+    <div class="actions wrap"><button class="btn primary" data-import>Importa estratto conto</button>${(app.state.cfg.rules || []).length ? '<button class="btn" data-rules>Regole imparate</button>' : ''}</div>
+  </section>
+
   <section class="card"><h2>Backup ed esportazione</h2>
     <p class="small muted">${lastB ? 'Ultimo backup ' + ago(lastB) : 'Nessun backup ancora'}. Il backup è cifrato: su iPhone scegli «Salva su File» → iCloud Drive.</p>
     <div class="actions wrap"><button class="btn primary" data-backup>Salva backup cifrato</button><label class="btn">Ripristina backup<input type="file" accept=".json,application/json" hidden data-restore></label></div>
@@ -1481,6 +1488,8 @@ function viewAltro(v) {
     download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `bilancio-dati-${today()}.json`);
   };
   $('[data-lock]', v).onclick = lockApp;
+  $('[data-import]', v).onclick = importWizard;
+  if ($('[data-rules]', v)) $('[data-rules]', v).onclick = rulesEditor;
   // Scarica subito l'ultima versione dell'app (i dati non vengono toccati).
   $('[data-update]', v).onclick = async () => {
     try {
@@ -1518,6 +1527,227 @@ function download(blob, name) {
   a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---------------- Importazione estratti conto ----------------
+const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/.(])([a-zàèéìòù])/g, (m, a, b) => a + b.toUpperCase());
+
+function ensureDefaultAccount(id) {
+  if (app.state.accounts.has(id)) return null;
+  const d = defaultAccounts().find((a) => a.id === id);
+  return d || null;
+}
+
+async function importWizard() {
+  const m = modal('Importa estratto conto', `<p class="small muted">Carica il PDF dell'estratto conto della carta (per ora American Express, scaricabile dall'app Amex). Il file viene letto su questo dispositivo e non viene inviato a nessuno.</p>
+    <label class="btn primary">Scegli il PDF<input type="file" accept="application/pdf,.pdf" hidden id="impf"></label>
+    <div id="impres"></div>`, { wide: true });
+  $('#impf', m.el).onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const box = $('#impres', m.el);
+    box.innerHTML = '<p class="muted">Leggo l\'estratto…</p>';
+    try {
+      const pages = await readPdfLines(new Uint8Array(await f.arrayBuffer()));
+      if (!isAmex(pages)) throw new Error('Formato non riconosciuto: per ora l\'app legge gli estratti American Express. Mandami un esempio di questo formato e lo aggiungo.');
+      const parsed = parseAmex(pages);
+      if (!parsed.txns.length) throw new Error('Non ho trovato movimenti in questo PDF.');
+      renderImport(box, setupImport(parsed, f.name), m);
+    } catch (err) { box.innerHTML = `<p class="banner warn">${esc(err.message)}</p>`; }
+    e.target.value = '';
+  };
+}
+
+function setupImport(parsed, fileName) {
+  const cards = accs().filter((a) => a.group === 'debiti_breve');
+  const amexCard = cards.find((a) => /amex|american/i.test(a.name));
+  const last4 = (parsed.card.match(/(\d{4,5})$/) || [])[1] || '';
+  const imp = {
+    parsed, fileName,
+    card: amexCard ? amexCard.id : cards.length ? cards[0].id : '__new',
+    newCardName: `Amex ${(parsed.product || '').replace(/^Carta\s+/i, '').replace(/\s*American Express\s*/i, '').trim()} ···${last4.slice(-4)}`.replace(/\s+/g, ' '),
+    bank: (accs().find((a) => a.group === 'liquidita' && /conto/i.test(a.name)) || accs().find((a) => a.group === 'liquidita') || {}).id,
+    marketplaceDefault: app.state.cfg.marketplaceDefault || '',
+    rules: [...(app.state.cfg.rules || [])],
+    newRules: new Map(),
+  };
+  const openings = app.ledger.entriesSorted().filter((e) => e.source === 'apertura');
+  imp.openDate = openings.length ? openings[0].date : null;
+  const seen = new Map();
+  imp.rows = parsed.txns.map((t) => {
+    const base = `amex|${parsed.card}|${t.date}|${t.amount}|${t.credit ? 'c' : 'd'}|${merchantKey(t)}`;
+    const n = (seen.get(base) || 0) + 1; seen.set(base, n);
+    return { t, key: `${base}|${n}`, include: true, flags: [] };
+  });
+  classifyRows(imp);
+  checkRows(imp);
+  return imp;
+}
+
+function classifyRows(imp, onlyUnset = false) {
+  const all = app.ledger.accountsAll().concat(defaultAccounts().filter((d) => !app.state.accounts.has(d.id)));
+  for (const r of imp.rows) {
+    if (onlyUnset && r.acc) continue;
+    if (r.manual) continue;
+    const c = classify(r.t, all, imp.rules.concat([...imp.newRules].map(([key, acc]) => ({ key, acc }))), { marketplaceDefault: imp.marketplaceDefault });
+    r.acc = c.acc; r.how = c.how; r.sure = c.sure; r.marketplace = !!c.marketplace;
+    const a = r.acc && (app.ledger.account(r.acc) || all.find((x) => x.id === r.acc));
+    r.spread = !!(a && a.id === 'e_assic' && !r.t.credit);
+  }
+}
+
+function checkRows(imp) {
+  const existing = app.ledger.entriesSorted();
+  const keys = new Set(existing.filter((e) => e.importKey).map((e) => e.importKey));
+  for (const r of imp.rows) {
+    r.flags = []; r.include = true;
+    if (imp.openDate && r.t.date < imp.openDate) { r.flags.push('Prima della data di apertura dei conti: è già compresa nei saldi iniziali'); r.include = false; }
+    if (app.ledger.isClosed(yearOf(r.t.date))) { r.flags.push(`Esercizio ${yearOf(r.t.date)} chiuso`); r.include = false; }
+    if (keys.has(r.key)) { r.flags.push('Già importata'); r.include = false; r.dup = true; continue; }
+    // Possibile doppione di una registrazione fatta a mano sulla stessa carta
+    if (imp.card !== '__new' && r.t.kind !== 'pagamento') {
+      const d0 = parseYmd(r.t.date).getTime();
+      const twin = existing.find((e) => !e.importKey && e.source !== 'apertura' && Math.abs(parseYmd(e.date).getTime() - d0) <= 3 * 86400000 &&
+        e.lines.some((l) => l.acc === imp.card && (r.t.credit ? l.d : l.c) === r.t.amount));
+      if (twin) { r.flags.push(`Forse già registrata a mano il ${fdate(twin.date)}: «${twin.desc}»`); r.include = false; }
+    }
+  }
+}
+
+function categoryOptions(r, selected) {
+  if (r.t.kind === 'premio') return accountOptions((a) => a.type === 'income' || a.type === 'expense', selected, { empty: true });
+  return accountOptions((a) => isCostOrAsset(a) || (r.t.credit && a.type === 'income'), selected, { empty: true }) +
+    (ensureDefaultAccount(selected) ? `<option value="${selected}" selected>${esc(defaultAccounts().find((d) => d.id === selected).name)} (nuova)</option>` : '');
+}
+
+function renderImport(box, imp, m) {
+  const p = imp.parsed;
+  const rows = imp.rows;
+  const active = rows.filter((r) => r.include);
+  const todo = active.filter((r) => r.t.kind !== 'pagamento' && !r.acc);
+  const sum = (list, pred) => list.filter(pred).reduce((t, r) => t + r.t.amount, 0);
+  const cardOpts = accs().filter((a) => a.group === 'debiti_breve').map((a) => `<option value="${a.id}" ${imp.card === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('') +
+    `<option value="__new" ${imp.card === '__new' ? 'selected' : ''}>+ Nuova carta: ${esc(imp.newCardName)}</option>`;
+  const rowHtml = (r, i) => {
+    const t = r.t;
+    const amt = `${eur(t.amount)}${t.credit ? ' <span class="cr">CR</span>' : ''}`;
+    const ctl = t.kind === 'pagamento'
+      ? `<div class="small">Pagamento dell'estratto precedente: trasferimento da <b>${esc(accName(imp.bank))}</b> alla carta.</div>`
+      : `<select data-cat="${i}" class="${r.acc ? '' : 'todo'}">${categoryOptions(r, r.acc)}</select>`;
+    return `<div class="imp-row ${r.include ? '' : 'off'} ${!r.acc && t.kind !== 'pagamento' ? 'needs' : ''}">
+      <div class="imp-top"><span class="imp-desc">${esc(titleCase(t.desc))}</span><span class="num">${amt}</span></div>
+      <div class="small muted">${fdate(t.date)}${t.hint ? ' · ' + esc(t.hint) : ''}${r.how && t.kind !== 'pagamento' ? ` · <i>${esc(r.how)}</i>` : ''}${r.marketplace ? ' · acquisto da marketplace' : ''}</div>
+      ${ctl}
+      <div class="imp-opts small">
+        <label class="check"><input type="checkbox" data-inc="${i}" ${r.include ? 'checked' : ''}> Importa</label>
+        ${r.acc === 'e_assic' || r.spread ? `<label class="check"><input type="checkbox" data-spread="${i}" ${r.spread ? 'checked' : ''}> Spalma su 12 mesi</label>` : ''}
+      </div>
+      ${r.flags.map((f) => `<div class="small flag">${esc(f)}</div>`).join('')}
+    </div>`;
+  };
+  const idx = rows.map((r, i) => i);
+  const needIdx = idx.filter((i) => rows[i].include && rows[i].t.kind !== 'pagamento' && !rows[i].acc);
+  const okIdx = idx.filter((i) => !needIdx.includes(i));
+  box.innerHTML = `
+    <div class="imp-head">
+      <div><b>${esc(p.product || p.issuer)}</b> ${esc(p.card)}<br><span class="small muted">Movimenti dal ${fdate(p.period && p.period.from)} al ${fdate(p.period && p.period.to)} · ${rows.length} righe</span></div>
+      <div class="small ${p.check.ok ? 'ok' : 'bad'}">${p.check.ok ? `✓ Totali verificati con l'estratto: addebiti ${eur(p.check.debits)}, accrediti ${eur(p.check.credits)}` : '⚠ ' + esc(p.check.msgs.join(' · '))}</div>
+    </div>
+    <div class="grid3 imp-set">
+      <label>Carta<select id="imp-card">${cardOpts}</select></label>
+      <label>Addebitata sul conto<select id="imp-bank">${accountOptions((a) => a.group === 'liquidita', imp.bank)}</select></label>
+      <label>Acquisti Amazon e simili<select id="imp-mkt"><option value="">Chiedi ogni volta</option>${accountOptions(isCostOrAsset, imp.marketplaceDefault)}</select></label>
+    </div>
+    ${imp.openDate ? '' : '<p class="banner warn small">Non hai ancora inserito i saldi di apertura: conviene farlo prima, altrimenti queste spese si sommano a saldi incompleti.</p>'}
+    ${needIdx.length ? `<h3 class="sec">Da classificare (${needIdx.length})</h3><p class="small muted">Scegli la categoria: per gli esercenti ricorrenti l'app la ricorderà per i prossimi estratti (non per Amazon e i marketplace, dove ogni acquisto è diverso).</p>${needIdx.map((i) => rowHtml(rows[i], i)).join('')}` : ''}
+    <h3 class="sec">${needIdx.length ? 'Classificati' : 'Movimenti'} (${okIdx.length})</h3>
+    ${okIdx.map((i) => rowHtml(rows[i], i)).join('')}
+    <div class="imp-foot">
+      <div class="small">${active.length} da importare · spese ${eur(sum(active, (r) => !r.t.credit))} · accrediti ${eur(sum(active, (r) => r.t.credit))}${todo.length ? ` · <span class="bad">${todo.length} senza categoria</span>` : ''}</div>
+      <button class="btn primary" id="imp-go" ${todo.length || !active.length ? 'disabled' : ''}>Importa ${active.length} movimenti</button>
+    </div>`;
+  const rerender = () => { const y = box.closest('.modal-body').scrollTop; renderImport(box, imp, m); box.closest('.modal-body').scrollTop = y; };
+  $('#imp-card', box).onchange = (e) => { imp.card = e.target.value; checkRows(imp); rerender(); };
+  $('#imp-bank', box).onchange = (e) => { imp.bank = e.target.value; rerender(); };
+  $('#imp-mkt', box).onchange = (e) => { imp.marketplaceDefault = e.target.value; for (const r of rows) if (r.marketplace && !r.manual) r.acc = null; classifyRows(imp, true); rerender(); };
+  box.onchange = (e) => {
+    const c = e.target.closest('[data-cat]');
+    if (c) {
+      const r = rows[Number(c.dataset.cat)];
+      r.acc = c.value || null; r.manual = true; r.how = 'scelta tua'; r.spread = r.acc === 'e_assic' && !r.t.credit;
+      // Impara l'esercente (salvo i marketplace) e applica la scelta alle righe uguali ancora senza categoria
+      if (r.acc && !r.marketplace && r.t.kind !== 'premio') {
+        const k = merchantKey(r.t);
+        if (k) {
+          imp.newRules.set(k, r.acc);
+          for (const o of rows) if (o !== r && !o.manual && merchantKey(o.t) === k) { o.acc = r.acc; o.how = 'come la riga sopra'; }
+        }
+      }
+      return rerender();
+    }
+    const inc = e.target.closest('[data-inc]');
+    if (inc) { rows[Number(inc.dataset.inc)].include = inc.checked; return rerender(); }
+    const sp = e.target.closest('[data-spread]');
+    if (sp) { rows[Number(sp.dataset.spread)].spread = sp.checked; }
+  };
+  $('#imp-go', box).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Importo…';
+    try { const n = await commitImport(imp); m.close(); toast(`Importati ${n} movimenti`); render(); }
+    catch (err) { toast(err.message, 'err'); e.target.disabled = false; e.target.textContent = 'Importa'; }
+  };
+}
+
+async function commitImport(imp) {
+  let card = imp.card;
+  if (card === '__new') {
+    const acc = { id: 'a_' + uid().slice(0, 8), code: '', name: imp.newCardName, type: 'liability', group: 'debiti_breve', keywords: ['amex', 'american express'] };
+    await persistAccount(acc);
+    card = acc.id;
+  }
+  if (!imp.bank) throw new Error('Scegli il conto su cui viene addebitata la carta');
+  let n = 0;
+  for (const r of imp.rows) {
+    if (!r.include) continue;
+    const t = r.t;
+    if (t.kind !== 'pagamento') {
+      if (!r.acc) throw new Error('Ci sono righe senza categoria');
+      const missing = ensureDefaultAccount(r.acc);
+      if (missing) await persistAccount(missing);
+    }
+    const desc = titleCase(t.kind === 'pagamento' ? 'Addebito estratto conto carta' : t.desc);
+    let lines, form;
+    if (t.kind === 'pagamento') { lines = transfer(t.amount, imp.bank, card); form = { type: 'trasferimento', fromId: imp.bank, toId: card }; }
+    else if (!t.credit) { lines = expense(t.amount, r.acc, card); form = { type: 'spesa', categoryId: r.acc, payId: card, currency: 'EUR' }; }
+    else { lines = [{ acc: card, d: t.amount }, { acc: r.acc, c: t.amount }]; form = null; } // storno, sconto o rimborso: riduce il debito della carta
+    const acc = app.ledger.account(r.acc) || {};
+    const entry = makeEntry({ id: uid(), date: t.date, desc, lines, source: 'import', spread: r.spread ? { months: 12 } : null, deductible: !t.credit && !!acc.deductible, tags: ['estratto:' + (imp.parsed.closing || '')] });
+    if (form) entry.form = form;
+    entry.importKey = r.key;
+    entry.original = t.desc + (t.hint ? ` (${t.hint})` : '');
+    entry.created = Date.now();
+    const errs = validateEntry(entry, app.ledger);
+    if (errs.length) throw new Error(`${desc}: ${errs.join(' · ')}`);
+    await persistEntry(entry);
+    n++;
+  }
+  // Regole imparate e preferenze, sincronizzate con gli altri dispositivi
+  const rules = (app.state.cfg.rules || []).filter((x) => !imp.newRules.has(x.key));
+  for (const [key, acc] of imp.newRules) rules.push({ key, acc, at: today() });
+  await persistCfg({ rules, marketplaceDefault: imp.marketplaceDefault });
+  return n;
+}
+
+function rulesEditor() {
+  const rules = [...(app.state.cfg.rules || [])].sort((a, b) => a.key.localeCompare(b.key));
+  const m = modal('Regole imparate', `<p class="small muted">Esercenti che l'app classifica da sola perché hai scelto tu la categoria in un'importazione precedente.</p>
+    <div id="rl">${rules.map((r, i) => `<div class="op-row"><span>«${esc(r.key)}» → ${esc(accName(r.acc))}</span><button class="icon-btn" data-del="${i}" aria-label="Elimina regola">✕</button></div>`).join('') || '<p class="muted">Nessuna regola.</p>'}</div>`);
+  m.el.onclick = async (e) => {
+    const b = e.target.closest('[data-del]');
+    if (!b) return;
+    rules.splice(Number(b.dataset.del), 1);
+    await persistCfg({ rules });
+    m.close(); rulesEditor();
+  };
 }
 
 function exportCSV(list) {

@@ -263,3 +263,19 @@ table.rep.mesi td, table.rep.mesi th { padding-left: 3px; padding-right: 3px; }
 .formula { background: var(--soft); border-radius: 10px; padding: 10px 12px; font-weight: 600; }
 .modal-body h3 { margin-top: 1rem; }
 table.rep.how-tab td { padding: 6px 4px; }
+
+/* Importazione estratti conto */
+.imp-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); margin-top: 10px; }
+.imp-set label { margin: .4rem 0; }
+.imp-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; background: var(--card); }
+.imp-row.needs { border-color: var(--warn); box-shadow: inset 3px 0 0 var(--warn); }
+.imp-row.off { opacity: .55; }
+.imp-top { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+.imp-desc { min-width: 0; overflow-wrap: anywhere; }
+.imp-row select { margin-top: 6px; min-height: 40px; padding: 8px 10px; }
+.imp-row select.todo { border-color: var(--warn); }
+.imp-opts { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.imp-opts label.check { min-height: 34px; font-size: .85rem; }
+.flag { color: var(--warn); margin-top: 2px; }
+.cr { font-size: .72rem; font-weight: 700; color: var(--in); margin-left: 2px; }
+.imp-foot { position: sticky; bottom: -18px; background: var(--card); border-top: 1px solid var(--line); padding: 10px 0 14px; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }

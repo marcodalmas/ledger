@@ -67,6 +67,14 @@ Per uscire del tutto dall'app ci sono «Tutte le scritture (CSV)» e «Dati legg
 
 ---
 
+## Importare l'estratto conto della carta
+
+Altro → «Importa estratto conto», oppure il link in Registra. Carichi il PDF dell'estratto American Express (dall'app Amex: Transazioni ed Estratto Conto → Estratto Conto in PDF).
+- L'app legge il PDF sul dispositivo e controlla che addebiti e accrediti coincidano con il riepilogo dell'estratto.
+- Classifica le spese in base a esercenti noti e alla categoria stampata da Amex; quelle incerte le chiede a te e se le ricorda per i mesi successivi (tranne Amazon e simili, per cui puoi scegliere una categoria predefinita).
+- Salta i movimenti già importati, quelli precedenti alla data di apertura dei conti e segnala i possibili doppioni di spese registrate a mano.
+- Il pagamento dell'estratto precedente diventa un trasferimento dal conto corrente alla carta.
+
 ## Come funziona la contabilità
 
 **Partita doppia.** Ogni movimento è una scrittura con dare e avere, sempre in pareggio. Per questo i tre prospetti tornano sempre tra loro.
