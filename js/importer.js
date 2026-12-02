@@ -250,6 +250,11 @@ export const MERCHANT_RULES = [
   [/\b(unicef|emergency|msf|medici senza frontiere|save the children|airc|telethon|amnesty|wwf|caritas)\b/, 'e_donaz'],
   [/\b(ottica|ottico|occhiali|farmacia|drmax|dr max|parafarmacia)\b/, 'e_salute'],
   [/\b(bricofer|brico|leroy merlin|obi|bricoman|ferramenta|bricocenter)\b/, 'e_manut'],
+  [/\b(supermercat\w*|minimarket|market|alimentari)\b/, 'e_alim'],
+  [/\b(enel|hera|a2a|iren|edison|plenitude|sorgenia|acegas|acea|estra|gas naturale)\b/, 'e_casa'],
+  [/\b(termoidraulic\w*|idraulic\w*|elettricista|impianti)\b/, 'e_manut'],
+  [/\b(arriva|busitalia|autobus|saf autoservizi|tpl fvg|trieste trasporti)\b/, 'e_trasp'],
+  [/\b(bar|tabacchi|caffe|caffetteria|pasticceria|gelateria|pizzeria|ristorante|trattoria|osteria)\b/, 'e_rist'],
   [/\b(lidl|ldil|esselunga|coop|conad|carrefour|eurospin|despar|interspar|spar|aldi|penny|pam|konzum|studenac|tuodi|famila|iper|ipercoop|naturasi)\b/, 'e_alim'],
   [/\b(glovo|deliveroo|just eat|mc ?donald|burger king|old wild west|roadhouse|autogrill)\b/, 'e_rist'],
   [/\b(eni\d*|q8|esso|tamoil|petrol bp|petrol|shell|totalenergies|repsol)\b/, 'e_carb'],
@@ -289,9 +294,10 @@ export function classify(t, accounts, rules = [], opts = {}) {
   const has = (id) => accounts.some((a) => a.id === id && !a.archived);
   const n = norm(t.desc);
   const key = merchantKey(t);
-  if (t.kind === 'pagamento') return { acc: null, how: 'pagamento', sure: true };
+  if (t.kind === 'pagamento') return { acc: opts.bankAccount || null, how: 'pagamento della carta', sure: !!opts.bankAccount };
   const learned = rules.find((r) => r.key === key);
   if (learned && has(learned.acc)) return { acc: learned.acc, how: 'appresa', sure: true };
+  if (/pagopa/.test(n) && has('e_tasse')) return { acc: 'e_tasse', how: 'pagoPA: tasse, multe, rette o servizi pubblici', sure: false };
   if (MARKETPLACE.test(n)) {
     if (opts.marketplaceDefault && has(opts.marketplaceDefault)) return { acc: opts.marketplaceDefault, how: 'predefinita', sure: false, marketplace: true };
     return { acc: null, how: 'da chiedere', sure: false, marketplace: true };
@@ -301,6 +307,137 @@ export function classify(t, accounts, rules = [], opts = {}) {
   if (h && has(h)) return { acc: h, how: 'categoria Amex', sure: true };
   if (t.kind === 'storno' || t.kind === 'premio') return { acc: null, how: 'da chiedere', sure: false };
   const g = guessAccount(t.desc + ' ' + (t.hint || ''), accounts.filter((a) => !a.archived), ['expense']);
+  if (g) return { acc: g.id, how: 'parole chiave', sure: false };
+  return { acc: null, how: 'da chiedere', sure: false };
+}
+
+
+// ---------- UniCredit (export .xls dal sito) ----------
+const xdate = (v) => {
+  if (typeof v === 'number') { const d = new Date(Math.round((v - 25569) * 86400000)); return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; }
+  const m = String(v).trim().match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);
+  return m ? `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad2(+m[2])}-${pad2(+m[1])}` : null;
+};
+const xnum = (v) => (typeof v === 'number' ? v : toNumber(String(v).replace(/[€\s]/g, '')));
+
+function findHeader(rows, test) {
+  for (let i = 0; i < Math.min(rows.length, 30); i++) if (test((rows[i] || []).map((c) => norm(String(c)).trim()))) return i;
+  return -1;
+}
+
+export function detectBankTable(sheets) {
+  for (const [name, rows] of Object.entries(sheets)) {
+    const hBank = findHeader(rows, (h) => h.includes('causale') && h.some((x) => /^importo/.test(x)) && h.some((x) => /data registrazione/.test(x)));
+    if (hBank >= 0) return { type: 'uc-bank', name, header: hBank };
+    const hCard = findHeader(rows, (h) => h.some((x) => /data registrazione/.test(x)) && h.some((x) => /ora operazione/.test(x)) && h.includes('descrizione'));
+    if (hCard >= 0) return { type: 'uc-card', name, header: hCard };
+  }
+  return null;
+}
+
+// Controparte di un movimento bancario: chi paga o chi riceve.
+export function counterparty(desc) {
+  const d = desc.replace(/\s+/g, ' ').trim();
+  let m = d.match(/\bDA:\s*(.+?)(?:\s+PER:|$)/i) || d.match(/\bA:\s*(.+?)(?:\s+PER:|$)/i) || d.match(/\bINCASSO\s+(.+?)(?:\s+(?:SOCIETA|S\.?P\.?A|S\.?R\.?L|MANDATO)\b|$)/i) || d.match(/\bPRESSO\s+(.+?)(?:\s+CARTA|\s+DEL\s+\d|$)/i);
+  return (m ? m[1] : d).trim();
+}
+
+function causaleLabel(desc) {
+  const m = desc.match(/^(BONIFICO A VOSTRO FAVORE|DISPOSIZIONE DI BONIFICO|ADDEBITO SEPA DD|PAGAMENTO DELEGHE F23\/F24|COMMISSIONI|VERSAMENTO|PRELEVAMENTO|PAGAMENTO PER UTILIZZO CARTE DI CREDITO|RICARICA TELEFONICA|PAGAMENTO POS|PAGOBANCOMAT|ACCREDITO|ADDEBITO)/i);
+  return m ? m[1].charAt(0) + m[1].slice(1).toLowerCase() : '';
+}
+
+export function parseUniCreditBank(sheets, det) {
+  const rows = sheets[det.name];
+  const h = rows[det.header].map((c) => norm(String(c)).trim());
+  const c = (re) => h.findIndex((x) => re.test(x));
+  const cDate = c(/data registrazione/), cVal = c(/data valuta/), cCau = c(/^causale/), cDesc = c(/^descrizione/), cAmt = c(/^importo/);
+  const out = { issuer: 'UniCredit', product: 'Conto corrente UniCredit', account: 'bank', card: '', closing: null, period: null, summary: null, txns: [], totals: {}, warnings: [], format: 'xls' };
+  for (const r of rows.slice(det.header + 1)) {
+    const date = xdate(r[cDate]);
+    const amt = xnum(r[cAmt]);
+    if (!date || !isFinite(amt) || !amt) continue;
+    const desc = String(r[cDesc] || '').replace(/\s+/g, ' ').trim();
+    const cp = counterparty(desc);
+    out.txns.push({ date, booked: cVal >= 0 ? xdate(r[cVal]) : null, merchant: cp, place: '', desc, amount: Math.round(Math.abs(amt) * 100), credit: amt > 0, hint: causaleLabel(desc), code: cCau >= 0 ? String(r[cCau]).trim() : '', source: 'uc-bank' });
+  }
+  return finalizeGeneric(out);
+}
+
+export function parseUniCreditCard(sheets, det) {
+  const rows = sheets[det.name];
+  const title = rows.slice(0, det.header).map((r) => (r || []).join(' ')).join(' ');
+  const pm = title.match(/della carta\s+(.+)$/i);
+  const h = rows[det.header].map((c) => norm(String(c)).trim());
+  const c = (re) => h.findIndex((x) => re.test(x));
+  const cDate = c(/data registrazione/), cVal = c(/data valuta/), cDesc = c(/^descrizione/), cAmt = c(/^importo/);
+  const out = { issuer: 'UniCredit', product: pm ? 'Carta ' + pm[1].trim() : 'Carta di credito UniCredit', account: 'card', card: pm ? pm[1].trim() : 'unicredit', closing: null, period: null, summary: null, txns: [], totals: {}, warnings: [], format: 'xls' };
+  for (const r of rows.slice(det.header + 1)) {
+    const date = xdate(r[cDate]);
+    const amt = xnum(r[cAmt]);
+    if (!date || !isFinite(amt) || !amt) continue;
+    const desc = String(r[cDesc] || '').replace(/\s+/g, ' ').trim();
+    out.txns.push({ date, booked: cVal >= 0 ? xdate(r[cVal]) : null, merchant: desc, place: '', desc, amount: Math.round(Math.abs(amt) * 100), credit: amt > 0, hint: '', source: 'uc-card' });
+  }
+  return finalizeGeneric(out);
+}
+
+// Senza riepilogo dell'estratto: niente quadratura, solo il periodo coperto.
+function finalizeGeneric(out) {
+  out.txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  for (const t of out.txns) {
+    const n = norm(t.desc);
+    const head = norm(t.desc.split(/\bPER:/i)[0]);
+    if (t.source === 'uc-bank' && (/american express|amex/.test(n) && /addebito sepa|incasso/.test(n) && !/commission/.test(n) || /pagamento per utilizzo carte di credito/.test(n))) t.kind = 'pagamento';
+    else if (t.source === 'uc-bank' && (/^versamento|sportello automatico|prelevamento|prelievo|giroconto/.test(head) || /investiment|titoli/.test(n) && !t.credit && /bonifico/.test(n))) t.kind = 'trasferimento';
+    else t.kind = t.credit ? (t.source === 'uc-card' ? 'storno' : 'entrata') : 'spesa';
+  }
+  if (out.txns.length) out.period = { from: out.txns[0].date, to: out.txns[out.txns.length - 1].date };
+  const deb = out.txns.filter((t) => !t.credit).reduce((s, t) => s + t.amount, 0);
+  const cre = out.txns.filter((t) => t.credit).reduce((s, t) => s + t.amount, 0);
+  out.check = { debits: deb, credits: cre, ok: !!out.txns.length, noTotals: true, msgs: out.txns.length ? [] : ['Nessun movimento trovato'] };
+  return out;
+}
+
+export function genericBaseKey(parsed, t) {
+  return `${parsed.issuer === 'UniCredit' ? 'uc' : 'x'}|${parsed.account}|${norm(parsed.card || parsed.product)}|${t.date}|${t.amount}|${t.credit ? 'c' : 'd'}`;
+}
+
+// Classificazione dei movimenti del conto corrente.
+export function classifyBank(t, accounts, rules = [], opts = {}) {
+  const live = accounts.filter((a) => !a.archived);
+  const has = (id) => live.some((a) => a.id === id) || ['r_sussidi', 'e_donaz'].includes(id);
+  const find = (re, groups) => live.find((a) => groups.includes(a.group) && re.test(norm(a.name)));
+  const n = norm(t.desc), cpn = norm(t.merchant);
+  const head = norm(t.desc.split(/\bPER:/i)[0]);
+  if (t.kind === 'pagamento') {
+    const card = /american express|amex/.test(n) ? find(/amex|american/, ['debiti_breve']) : /flexia/.test(n) ? find(/flexia/, ['debiti_breve']) : null;
+    return card ? { acc: card.id, how: 'pagamento della carta', sure: true } : { acc: null, how: 'pagamento di una carta: scegli quale', sure: false, wantBS: true };
+  }
+  if (!t.credit && /investiment|titoli|trading|broker/.test(n) && /bonifico/.test(n)) {
+    const inv = find(/azion|titol|invest/, ['investimenti']) || live.find((a) => a.group === 'investimenti');
+    if (inv) return { acc: inv.id, how: 'bonifico verso investimenti', sure: false };
+  }
+  if (/^versamento|sportello automatico|prelevamento|prelievo/.test(head)) {
+    const cash = find(/contant/, ['liquidita']);
+    return cash ? { acc: cash.id, how: t.credit ? 'versamento di contanti' : 'prelievo di contanti', sure: true } : { acc: null, how: 'contanti', sure: false, wantBS: true };
+  }
+  if (/commission|costo fisso|canone|spese tenuta|imposta di bollo|my genius/.test(n)) return { acc: 'e_comm', how: 'spese bancarie', sure: true };
+  const learned = rules.find((r) => r.key === merchantKey(t));
+  if (learned && live.some((a) => a.id === learned.acc)) return { acc: learned.acc, how: 'appresa', sure: true };
+  if (/pagopa/.test(n)) return { acc: 'e_tasse', how: 'pagoPA: tasse, multe, rette o servizi pubblici', sure: false };
+  if (/interessi/.test(n)) return { acc: t.credit ? 'r_int' : 'e_intp', how: 'interessi', sure: true };
+  if (/ricarica telefonica/.test(n)) return { acc: 'e_abbon', how: 'ricarica telefonica', sure: true };
+  if (/f23|f24|entratel|deleghe/.test(n)) return { acc: 'e_tasse', how: 'F24: verifica se IMU, IRPEF o altro', sure: false };
+  if (t.credit) {
+    if (/stipendio|emolument|retribuz|cedolino/.test(n)) return { acc: 'r_stip', how: 'stipendio', sure: true };
+    if (/assegno unico|inps/.test(n)) return { acc: 'r_sussidi', how: 'INPS', sure: true };
+    if (/dividend/.test(n)) return { acc: 'r_div', how: 'dividendi', sure: true };
+    if (/rimbors/.test(n)) return { acc: 'r_rimb', how: 'rimborso', sure: false };
+    if (/affitto|canone locazione|pigione/.test(n)) return { acc: 'r_affitti', how: 'affitto', sure: false };
+  }
+  for (const [re, acc] of MERCHANT_RULES) if (re.test(cpn) && has(acc)) return { acc, how: 'controparte', sure: true };
+  const g = guessAccount(t.merchant, live, [t.credit ? 'income' : 'expense']);
   if (g) return { acc: g.id, how: 'parole chiave', sure: false };
   return { acc: null, how: 'da chiedere', sure: false };
 }

@@ -75,6 +75,11 @@ Altro → «Importa estratto conto», oppure il link in Registra. Carichi l'estr
 - Salta i movimenti già importati, quelli precedenti alla data di apertura dei conti e segnala i possibili doppioni di spese registrate a mano.
 - Il pagamento dell'estratto precedente diventa un trasferimento dal conto corrente alla carta.
 
+**UniCredit** (dal sito, export «XLS» dei movimenti):
+- *Conto corrente*: stipendio, assegno unico, commissioni, ricariche, F24, bonifici, versamenti e prelievi vengono riconosciuti dalla causale; per gli altri bonifici e addebiti l'app usa il nome della controparte e impara le tue scelte. I pagamenti delle carte (Amex, Flexia) diventano trasferimenti verso la carta e non si duplicano con quelli già letti dagli estratti delle carte.
+- *Carta Flexia*: solo data, esercente e importo (niente categorie né totali), quindi all'inizio l'app chiede di più e poi impara.
+- Questi file non contengono i totali dell'estratto: dopo l'importazione conviene confrontare il saldo con quello della banca.
+
 ## Come funziona la contabilità
 
 **Partita doppia.** Ogni movimento è una scrittura con dare e avere, sempre in pareggio. Per questo i tre prospetti tornano sempre tra loro.

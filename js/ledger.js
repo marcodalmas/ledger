@@ -54,7 +54,7 @@ export const CEE = {
 export const CEE_INCOME = ['A1', 'A5', 'C15', 'C16', 'D18'];
 export const CEE_EXPENSE = ['B6', 'B7', 'B8', 'B9', 'B10', 'B14', 'C17', 'D19', 'E20'];
 const CEE_BY_ID = {
-  r_stip: 'A1', r_affitti: 'A5', r_rimb: 'A5', r_altri: 'A5', r_sopr: 'A5', r_div: 'C15', r_int: 'C16', r_plus: 'C16', r_rival: 'D18',
+  r_stip: 'A1', r_sussidi: 'A5', r_affitti: 'A5', r_rimb: 'A5', r_altri: 'A5', r_sopr: 'A5', r_div: 'C15', r_int: 'C16', r_plus: 'C16', r_rival: 'D18',
   e_alim: 'B6', e_carb: 'B6', e_abbigl: 'B6', e_tech: 'B6', e_arredo: 'B6', e_animali: 'B6',
   e_casa: 'B7', e_manut: 'B7', e_rist: 'B7', e_automan: 'B7', e_trasp: 'B7', e_salute: 'B7', e_figli: 'B7', e_sport: 'B7',
   e_svago: 'B7', e_abbon: 'B7', e_viaggi: 'B7', e_assic: 'B7', e_comm: 'B7',
@@ -114,6 +114,7 @@ export function defaultAccounts() {
     a('r_stip', '4110', 'Stipendio e compensi', 'ricavi', { keywords: ['stipendio', 'busta paga', 'compenso', 'compensi', 'emolumento'] }),
     a('r_affitti', '4120', 'Affitti incassati', 'ricavi', { keywords: ['affitto incassato', 'canone incassato', 'inquilino'] }),
     a('r_rimb', '4130', 'Rimborsi', 'ricavi', { keywords: ['rimborso', 'rimborsi', 'reso'] }),
+    a('r_sussidi', '4140', 'Assegno unico e sussidi', 'ricavi', { keywords: ['assegno unico', 'inps', 'bonus', 'sussidio'] }),
     a('r_altri', '4190', 'Altre entrate', 'ricavi', { keywords: ['entrata', 'regalo ricevuto', 'vendita'] }),
     a('r_div', '4210', 'Dividendi', 'proventi_fin', { keywords: ['dividendo', 'dividendi', 'cedola'] }),
     a('r_int', '4220', 'Interessi attivi', 'proventi_fin', { keywords: ['interessi attivi'] }),

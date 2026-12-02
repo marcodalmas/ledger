@@ -279,3 +279,4 @@ table.rep.how-tab td { padding: 6px 4px; }
 .flag { color: var(--warn); margin-top: 2px; }
 .cr { font-size: .72rem; font-weight: 700; color: var(--in); margin-left: 2px; }
 .imp-foot { position: sticky; bottom: -18px; background: var(--card); border-top: 1px solid var(--line); padding: 10px 0 14px; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
+.imp-full { overflow-wrap: anywhere; margin-top: 2px; }
