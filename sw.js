@@ -1,5 +1,5 @@
 // Service worker: l'app funziona anche offline. Per aggiornare, cambia VERSION.
-const VERSION = 'bp-1.5.3';
+const VERSION = 'bp-1.5.4';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/ledger.js', 'js/parse.js', 'js/store.js', 'js/sync.js', 'js/ai.js', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

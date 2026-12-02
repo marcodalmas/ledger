@@ -16,7 +16,11 @@ export class Sync {
   save() { saveSyncConfig(this.cfg); }
 
   setServer(url, key) {
-    this.cfg.url = url.replace(/\/+$/, '');
+    // Si tiene solo l'indirizzo base del progetto: chi incolla ".../rest/v1/" dalla pagina API di Supabase non deve preoccuparsene.
+    let u = url.trim();
+    if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+    try { u = new URL(u).origin; } catch { u = u.replace(/\/+$/, ''); }
+    this.cfg.url = u;
     this.cfg.key = key.trim();
     this.save();
   }
