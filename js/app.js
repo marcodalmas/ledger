@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1412,6 +1412,11 @@ function viewAltro(v) {
     <p class="small muted">Archivio cifrato con AES-256-GCM, chiave derivata dalla password (PBKDF2, 310.000 iterazioni). L'app si blocca dopo 15 minuti in background.</p>
     <div class="actions wrap"><button class="btn" data-lock>Blocca ora</button><button class="btn danger" data-wipe>Cancella dati da questo dispositivo</button></div>
   </section>
+
+  <section class="card"><h2>Ripartire da zero</h2>
+    <p class="small muted">Elimina tutte le registrazioni (saldi di apertura compresi) e gli esercizi chiusi, su tutti i dispositivi collegati. Restano conti, categorie, fonti di importazione, regole imparate, password e database. Prima viene salvato un backup.</p>
+    <div class="actions wrap"><button class="btn danger" data-reset>Elimina tutte le registrazioni</button></div>
+  </section>
   <p class="center small muted">Bilancio personale ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
 
   // Esercizi
@@ -1490,6 +1495,7 @@ function viewAltro(v) {
     download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `bilancio-dati-${today()}.json`);
   };
   $('[data-lock]', v).onclick = lockApp;
+  $('[data-reset]', v).onclick = resetEntries;
   $('[data-import]', v).onclick = importWizard;
   if ($('[data-rules]', v)) $('[data-rules]', v).onclick = rulesEditor;
   // Scarica subito l'ultima versione dell'app (i dati non vengono toccati).
@@ -1505,6 +1511,27 @@ function viewAltro(v) {
     if (await confirmBox('Cancella dati da questo dispositivo', 'Vengono cancellati i dati salvati su questo dispositivo. Se il database è collegato o hai un backup, potrai recuperarli. Continuare?', 'Cancella', true)) {
       await app.store.wipe(); localStorage.removeItem('bp.sync'); app.sync = new Sync(); renderSetup();
     }
+  };
+}
+
+async function resetEntries() {
+  const n = app.state.entries.size;
+  if (!n) return toast('Non ci sono registrazioni da eliminare');
+  const m = modal('Elimina tutte le registrazioni', `<p>Stai per eliminare <b>${n} registrazioni</b>, saldi di apertura compresi, su questo e sugli altri dispositivi collegati. Conti, categorie, fonti e regole restano.</p>
+    <p class="small muted">Prima viene preparato un backup cifrato: salvalo, così potrai tornare indietro.</p>
+    <form class="form" id="rsf"><label>Per confermare scrivi <b>AZZERA</b><input name="ok" autocomplete="off" autocapitalize="characters"></label>
+    <div class="actions"><span class="grow"></span><button class="btn danger" type="submit">Elimina tutto</button></div></form>`);
+  $('#rsf', m.el).onsubmit = async (e) => {
+    e.preventDefault();
+    if (e.target.ok.value.trim().toUpperCase() !== 'AZZERA') return toast('Scrivi AZZERA per confermare', 'err');
+    await exportBackup();
+    for (const id of [...app.state.entries.keys()]) await app.store.remove('ent:' + id);
+    for (const y of [...app.state.years.keys()]) await app.store.remove('yr:' + y);
+    app.state.entries.clear(); app.state.years.clear();
+    changed();
+    m.close();
+    toast('Registrazioni eliminate: puoi inserire i nuovi saldi di apertura');
+    app.tab = 'registra'; render();
   };
 }
 
