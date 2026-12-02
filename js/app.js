@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -402,7 +402,7 @@ function viewRegistra(v) {
       </div>
       <div class="row between small muted">
         <span>Lettura: ${aiOn ? `<b>${esc(PROVIDERS[app.ai.provider].label)}</b>` : '<b>locale</b> (senza AI)'}${aiOn ? ` · scontrini con ${mode === 'ai' ? 'AI' : 'OCR locale'}` : ''}</span>
-        <span><button class="link" id="stmt">Importa estratto conto</button> · <button class="link" id="manual">Inserimento manuale</button></span>
+        <span><button class="link" id="stmt">Importa movimenti</button> · <button class="link" id="manual">Inserimento manuale</button></span>
       </div>
     </section>
     <div id="draft"></div>
@@ -1396,9 +1396,9 @@ function viewAltro(v) {
     </form>
   </section>
 
-  <section class="card"><h2>Importazione estratti conto</h2>
-    <p class="small muted">Carica il PDF dell'estratto della carta: le spese vengono lette su questo dispositivo, classificate e registrate dopo la tua revisione. Formati riconosciuti: American Express (Excel o PDF) e UniCredit (conto corrente e carta, .xls).${(app.state.cfg.rules || []).length ? ` Regole imparate: ${(app.state.cfg.rules || []).length}.` : ''}</p>
-    <div class="actions wrap"><button class="btn primary" data-import>Importa estratto conto</button>${(app.state.cfg.rules || []).length ? '<button class="btn" data-rules>Regole imparate</button>' : ''}</div>
+  <section class="card"><h2>Importazione movimenti</h2>
+    <p class="small muted">Scegli la fonte (carta o conto) e carica il file scaricato dalla banca. I movimenti vengono letti su questo dispositivo, classificati e registrati solo dopo la tua revisione.${(app.state.cfg.rules || []).length ? ` Regole imparate: ${(app.state.cfg.rules || []).length}.` : ''}</p>
+    <div class="actions wrap"><button class="btn primary" data-import>Importa movimenti</button>${(app.state.cfg.rules || []).length ? '<button class="btn" data-rules>Regole imparate</button>' : ''}</div>
   </section>
 
   <section class="card"><h2>Backup ed esportazione</h2>
@@ -1541,58 +1541,129 @@ function ensureDefaultAccount(id) {
 
 async function readStatement(file) {
   const data = new Uint8Array(await file.arrayBuffer());
-  const unknown = 'Formato non riconosciuto. Per ora l\'app legge gli estratti American Express (Excel o PDF) e gli export UniCredit di conto corrente e carta (.xls). Mandami un esempio di questo formato e lo aggiungo.';
+  const unknown = 'Non riconosco questo file. L\'app legge gli estratti American Express (Excel o PDF) e i movimenti UniCredit di conto corrente e carta (Excel .xls).';
   if (data[0] === 0x25 && data[1] === 0x50) { // %PDF
     const pages = await readPdfLines(data);
     if (!isAmex(pages)) throw new Error(unknown);
-    return { ...parseAmex(pages), account: 'card' };
+    return { ...parseAmex(pages), account: 'card', format: 'amex' };
   }
   if (data[0] === 0x50 && data[1] === 0x4b) { // .xlsx (zip)
     const sheets = await readXlsx(data);
-    if (isAmexXlsx(sheets)) return { ...parseAmexXlsx(sheets), account: 'card' };
+    if (isAmexXlsx(sheets)) return { ...parseAmexXlsx(sheets), account: 'card', format: 'amex' };
     const det = detectBankTable(sheets);
-    if (det) return det.type === 'uc-bank' ? parseUniCreditBank(sheets, det) : parseUniCreditCard(sheets, det);
+    if (det) return { ...(det.type === 'uc-bank' ? parseUniCreditBank(sheets, det) : parseUniCreditCard(sheets, det)), format: det.type };
     throw new Error(unknown);
   }
   const sheets = readXls(data); // .xls binario, HTML o CSV
   const det = detectBankTable(sheets);
-  if (det) return det.type === 'uc-bank' ? parseUniCreditBank(sheets, det) : parseUniCreditCard(sheets, det);
+  if (det) return { ...(det.type === 'uc-bank' ? parseUniCreditBank(sheets, det) : parseUniCreditCard(sheets, det)), format: det.type };
   throw new Error(unknown);
 }
 
-async function importWizard() {
-  const m = modal('Importa estratto conto', `<p class="small muted">Carica il file della banca o della carta. Formati riconosciuti: <b>American Express</b> (Excel consigliato, oppure PDF) e <b>UniCredit</b> (export .xls del conto corrente o della carta). Il file viene letto su questo dispositivo e non viene inviato a nessuno.</p>
-    <label class="btn primary">Scegli il file<input type="file" accept=".xlsx,.xls,.csv,.pdf,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden id="impf"></label>
-    <div id="impres"></div>`, { wide: true });
-  $('#impf', m.el).onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    const box = $('#impres', m.el);
-    box.innerHTML = '<p class="muted">Leggo il file…</p>';
-    try {
-      const parsed = await readStatement(f);
-      if (!parsed.txns.length) throw new Error('Non ho trovato movimenti in questo file.');
-      renderImport(box, setupImport(parsed, f.name), m);
-    } catch (err) { box.innerHTML = `<p class="banner warn">${esc(err.message)}</p>`; }
-    e.target.value = '';
+// Fonti dei movimenti: ogni fonte ha un tipo di file e il conto su cui registrare.
+const SOURCE_FORMATS = {
+  amex: { label: 'American Express (Excel o PDF)', kind: 'card', how: 'Dall\'app o dal sito American Express apri l\'estratto conto del mese e scaricalo in Excel (consigliato) oppure in PDF.' },
+  'uc-bank': { label: 'UniCredit, conto corrente (Excel .xls)', kind: 'bank', how: 'Dal sito UniCredit (dall\'app non si può): I miei conti → elenco movimenti → Scarica → Export XLS.' },
+  'uc-card': { label: 'UniCredit, carta di credito (Excel .xls)', kind: 'card', how: 'Dal sito UniCredit: sezione Carte → movimenti della carta → Scarica in Excel.' },
+};
+const LS_SOURCE = 'bp.lastSource';
+
+function getSources() {
+  if (app.state.cfg.sources && app.state.cfg.sources.length) return app.state.cfg.sources;
+  const find = (re, group) => (accs().find((a) => a.group === group && re.test(a.name)) || {}).id || null;
+  return [
+    { id: 'src-amex', name: 'Carta American Express', format: 'amex', account: find(/amex|american/i, 'debiti_breve') },
+    { id: 'src-flexia', name: 'Carta Flexia UniCredit', format: 'uc-card', account: find(/flexia/i, 'debiti_breve') },
+    { id: 'src-ucbank', name: 'Conto corrente UniCredit', format: 'uc-bank', account: find(/unicredit/i, 'liquidita') || find(/conto/i, 'liquidita') },
+  ];
+}
+async function saveSources(list) { await persistCfg({ sources: list }); }
+const sourceGroup = (fmt) => (SOURCE_FORMATS[fmt].kind === 'card' ? 'debiti_breve' : 'liquidita');
+const liveAccount = (id) => { const a = id && app.state.accounts.get(id); return a && !a.archived ? a : null; };
+
+function importWizard() {
+  const m = modal('Importa movimenti', `<div id="impsrc"></div><div id="impres"></div>`, { wide: true });
+  let sel = localStorage.getItem(LS_SOURCE);
+  const draw = () => {
+    const sources = getSources();
+    if (!sources.some((x) => x.id === sel)) sel = null;
+    const src = sources.find((x) => x.id === sel);
+    $('#impsrc', m.el).innerHTML = `
+      <p class="small muted">Scegli da dove arrivano i movimenti, poi carica il file scaricato dalla banca. Il file viene letto solo su questo dispositivo: nulla viene inviato a nessuno.</p>
+      <div class="src-list" role="radiogroup" aria-label="Fonte dei movimenti">
+        ${sources.map((x) => { const acc = liveAccount(x.account); return `<button class="src ${x.id === sel ? 'on' : ''}" role="radio" aria-checked="${x.id === sel}" data-src="${x.id}"><b>${esc(x.name)}</b><span class="small muted">${acc ? 'Registra su: ' + esc(acc.name) : 'Il conto verrà creato al primo import'}</span></button>`; }).join('')}
+        <button class="src add" data-addsrc><b>+ Aggiungi fonte</b><span class="small muted">Un'altra carta o un altro conto</span></button>
+      </div>
+      ${src ? `<div class="src-step">
+        <p class="small">${esc(SOURCE_FORMATS[src.format].how)}</p>
+        <div class="actions wrap"><label class="btn primary">Carica il file<input type="file" accept=".xlsx,.xls,.csv,.pdf,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden id="impf"></label>
+        <button class="link" data-editsrc>Modifica questa fonte</button></div></div>` : ''}`;
+    const f = $('#impf', m.el);
+    if (f) f.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const box = $('#impres', m.el);
+      box.innerHTML = '<p class="muted">Leggo il file…</p>';
+      try {
+        const parsed = await readStatement(file);
+        if (parsed.format !== src.format) throw new Error(`Questo file sembra «${SOURCE_FORMATS[parsed.format].label}», ma hai scelto la fonte «${src.name}». Scegli la fonte giusta oppure controlla di aver scaricato il file corretto.`);
+        if (!parsed.txns.length) throw new Error('Nel file non ci sono movimenti.');
+        renderImport(box, setupImport(parsed, file.name, src), m);
+      } catch (err) { box.innerHTML = `<p class="banner warn">${esc(err.message)}</p>`; }
+      e.target.value = '';
+    };
+  };
+  m.el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-src]');
+    if (b) { sel = b.dataset.src; localStorage.setItem(LS_SOURCE, sel); $('#impres', m.el).innerHTML = ''; draw(); return; }
+    if (e.target.closest('[data-addsrc]')) return sourceForm(null, (id) => { sel = id; localStorage.setItem(LS_SOURCE, id); draw(); });
+    if (e.target.closest('[data-editsrc]')) return sourceForm(getSources().find((x) => x.id === sel), (id) => { sel = id; draw(); });
+  });
+  draw();
+}
+
+function sourceForm(src, done) {
+  const isNew = !src;
+  const s0 = src ? { ...src } : { id: 'src-' + uid().slice(0, 8), name: '', format: 'amex', account: null };
+  const m = modal(isNew ? 'Nuova fonte' : 'Modifica fonte', `<form class="form" id="srcf">
+    <label>Nome<input name="name" value="${esc(s0.name)}" placeholder="Es. Carta Amex Oro, Conto UniCredit cointestato" required></label>
+    <label>Tipo di file<select name="format">${Object.entries(SOURCE_FORMATS).map(([k, f]) => `<option value="${k}" ${s0.format === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select></label>
+    <label>Registra i movimenti su<select name="account"></select></label>
+    <p class="small muted">Per un'altra banca o un'altra carta serve aggiungere il suo formato: mandami un file di esempio e lo aggiungo.</p>
+    <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Elimina fonte</button>'}<span class="grow"></span><button class="btn primary" type="submit">Salva</button></div></form>`);
+  const f = $('#srcf', m.el);
+  const fill = () => {
+    const g = sourceGroup(f.format.value);
+    const cur = liveAccount(s0.account) && liveAccount(s0.account).group === g ? s0.account : '__new';
+    f.account.innerHTML = accs().filter((a) => a.group === g).map((a) => `<option value="${a.id}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('') +
+      `<option value="__new" ${cur === '__new' ? 'selected' : ''}>+ Crea un nuovo conto con il nome della fonte</option>`;
+  };
+  f.format.onchange = fill; fill();
+  m.el.addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-del]')) return;
+    if (!(await confirmBox('Elimina fonte', `Eliminare la fonte «${esc(s0.name)}»? I movimenti già importati e il conto collegato restano.`, 'Elimina', true))) return;
+    await saveSources(getSources().filter((x) => x.id !== s0.id));
+    m.close(); done(null);
+  });
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (!name) return toast('Inserisci un nome', 'err');
+    const out = { ...s0, name, format: f.format.value, account: f.account.value === '__new' ? null : f.account.value };
+    const list = getSources().filter((x) => x.id !== out.id);
+    const pos = getSources().findIndex((x) => x.id === out.id);
+    list.splice(pos < 0 ? list.length : pos, 0, out);
+    await saveSources(list);
+    m.close(); done(out.id);
   };
 }
 
-function setupImport(parsed, fileName) {
+function setupImport(parsed, fileName, source) {
   const isCard = parsed.account === 'card';
-  const pool = accs().filter((a) => a.group === (isCard ? 'debiti_breve' : 'liquidita'));
-  const nameRe = parsed.issuer === 'American Express' ? /amex|american/i : /flexia/i.test(parsed.card) ? /flexia/i : /unicredit/i;
-  const match = pool.find((a) => nameRe.test(a.name));
-  const last4 = (String(parsed.card).match(/(\d{4,5})$/) || [])[1] || '';
-  const newName = parsed.issuer === 'American Express'
-    ? `Amex ${(parsed.product || '').replace(/^Carta\s+/i, '').replace(/\s*American Express\s*/i, '').trim()} ···${last4.slice(-4)}`.replace(/\s+/g, ' ')
-    : parsed.product;
-  // Carta non riconosciuta per nome: meglio crearne una nuova che mescolarla con un'altra carta.
-  const fallback = isCard ? '__new' : ((pool.find((a) => /conto/i.test(a.name)) || pool[0] || {}).id || '__new');
   const imp = {
-    parsed, fileName, isCard,
-    main: match ? match.id : fallback,
-    newName,
+    parsed, fileName, isCard, source,
+    main: liveAccount(source.account) ? source.account : '__new',
+    newName: source.name,
     bank: (accs().find((a) => a.group === 'liquidita' && /conto/i.test(a.name)) || accs().find((a) => a.group === 'liquidita') || {}).id,
     marketplaceDefault: app.state.cfg.marketplaceDefault || '',
     rules: [...(app.state.cfg.rules || [])],
@@ -1659,9 +1730,6 @@ function renderImport(box, imp, m) {
   const active = rows.filter((r) => r.include);
   const todo = active.filter((r) => !r.acc);
   const sum = (list, pred) => list.filter(pred).reduce((t, r) => t + r.t.amount, 0);
-  const pool = accs().filter((a) => a.group === (imp.isCard ? 'debiti_breve' : 'liquidita'));
-  const mainOpts = pool.map((a) => `<option value="${a.id}" ${imp.main === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('') +
-    `<option value="__new" ${imp.main === '__new' ? 'selected' : ''}>+ Nuovo: ${esc(imp.newName)}</option>`;
   const inLabel = imp.isCard ? 'CR' : 'entrata';
   const rowHtml = (r, i) => {
     const t = r.t;
@@ -1691,8 +1759,8 @@ function renderImport(box, imp, m) {
       <div><b>${esc(p.product || p.issuer)}</b> ${esc(p.issuer === 'American Express' ? p.card : '')}<br><span class="small muted">Movimenti dal ${fdate(p.period && p.period.from)} al ${fdate(p.period && p.period.to)} · ${rows.length} righe</span></div>
       ${check}
     </div>
+    <p class="small imp-dest">Registra su: <b>${imp.main === '__new' ? esc(imp.newName) + '</b> (nuovo conto, creato con l\'importazione)' : esc(accName(imp.main)) + '</b>'}</p>
     <div class="grid3 imp-set">
-      <label>${imp.isCard ? 'Carta' : 'Conto'}<select id="imp-main">${mainOpts}</select></label>
       ${imp.isCard && p.issuer === 'American Express' ? `<label>Addebitata sul conto<select id="imp-bank">${accountOptions((a) => a.group === 'liquidita', imp.bank)}</select></label>` : ''}
       ${imp.isCard ? `<label>Acquisti Amazon e simili<select id="imp-mkt"><option value="">Chiedi ogni volta</option>${accountOptions(isCostOrAsset, imp.marketplaceDefault)}</select></label>` : ''}
     </div>
@@ -1705,7 +1773,6 @@ function renderImport(box, imp, m) {
       <button class="btn primary" id="imp-go" ${todo.length || !active.length ? 'disabled' : ''}>Importa ${active.length} movimenti</button>
     </div>`;
   const rerender = () => { const body = box.closest('.modal-body'); const y = body.scrollTop; renderImport(box, imp, m); body.scrollTop = y; };
-  $('#imp-main', box).onchange = (e) => { imp.main = e.target.value; checkRows(imp); rerender(); };
   if ($('#imp-bank', box)) $('#imp-bank', box).onchange = (e) => { imp.bank = e.target.value; for (const r of rows) if (r.t.kind === 'pagamento' && !r.manual) r.acc = imp.bank; checkRows(imp); rerender(); };
   if ($('#imp-mkt', box)) $('#imp-mkt', box).onchange = (e) => { imp.marketplaceDefault = e.target.value; for (const r of rows) if (r.marketplace && !r.manual) r.acc = null; classifyRows(imp, true); rerender(); };
   box.onchange = (e) => {
@@ -1741,6 +1808,8 @@ async function commitImport(imp) {
       : { id: 'a_' + uid().slice(0, 8), code: '', name: imp.newName, type: 'asset', group: 'liquidita' };
     await persistAccount(acc);
     main = acc.id;
+    // La fonte ricorda il conto appena creato
+    await saveSources(getSources().map((x) => (x.id === imp.source.id ? { ...x, account: main } : x)));
   }
   let n = 0;
   for (const r of imp.rows) {

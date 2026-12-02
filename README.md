@@ -67,9 +67,13 @@ Per uscire del tutto dall'app ci sono «Tutte le scritture (CSV)» e «Dati legg
 
 ---
 
-## Importare l'estratto conto della carta
+## Importare i movimenti di carte e conti
 
-Altro → «Importa estratto conto», oppure il link in Registra. Carichi l'estratto American Express in **Excel** (consigliato) o in PDF, come lo scarichi da Amex. I due formati sono riconosciuti come lo stesso estratto: se li importi entrambi, i movimenti non vengono duplicati.
+Registra → «Importa movimenti» (oppure da Altro). Prima scegli la **fonte** (Carta American Express, Carta Flexia UniCredit, Conto corrente UniCredit, o una che aggiungi con «+ Aggiungi fonte»), poi carichi il file scaricato dalla banca. Ogni fonte sa che tipo di file aspettarsi e su quale conto registrare: se carichi il file di un'altra fonte, l'app te lo segnala. Con «Modifica questa fonte» cambi nome, tipo di file o conto collegato.
+
+### American Express
+
+Carichi l'estratto American Express in **Excel** (consigliato) o in PDF, come lo scarichi da Amex. I due formati sono riconosciuti come lo stesso estratto: se li importi entrambi, i movimenti non vengono duplicati.
 - L'app legge il PDF sul dispositivo e controlla che addebiti e accrediti coincidano con il riepilogo dell'estratto.
 - Classifica le spese in base a esercenti noti e alla categoria stampata da Amex; quelle incerte le chiede a te e se le ricorda per i mesi successivi (tranne Amazon e simili, per cui puoi scegliere una categoria predefinita).
 - Salta i movimenti già importati, quelli precedenti alla data di apertura dei conti e segnala i possibili doppioni di spese registrate a mano.

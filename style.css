@@ -280,3 +280,11 @@ table.rep.how-tab td { padding: 6px 4px; }
 .cr { font-size: .72rem; font-weight: 700; color: var(--in); margin-left: 2px; }
 .imp-foot { position: sticky; bottom: -18px; background: var(--card); border-top: 1px solid var(--line); padding: 10px 0 14px; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
 .imp-full { overflow-wrap: anywhere; margin-top: 2px; }
+
+/* Fonti dei movimenti */
+.src-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 8px; margin: 10px 0; }
+.src { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; min-height: 60px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font: inherit; cursor: pointer; }
+.src.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card)); box-shadow: inset 0 0 0 1px var(--accent); }
+.src.add { border-style: dashed; background: transparent; }
+.src-step { border-top: 1px solid var(--line); padding-top: 6px; }
+.imp-dest { margin: 8px 0 0; }
