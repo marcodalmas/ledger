@@ -8,9 +8,10 @@ import { parseText, parseReceipt, toNumber } from './parse.js';
 import { Store } from './store.js';
 import { Sync } from './sync.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
-import { readPdfLines, isAmex, parseAmex, classify, merchantKey, MARKETPLACE } from './importer.js';
+import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey, classify, merchantKey } from './importer.js';
+import { readXlsx } from './xlsx.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1539,8 +1540,8 @@ function ensureDefaultAccount(id) {
 }
 
 async function importWizard() {
-  const m = modal('Importa estratto conto', `<p class="small muted">Carica il PDF dell'estratto conto della carta (per ora American Express, scaricabile dall'app Amex). Il file viene letto su questo dispositivo e non viene inviato a nessuno.</p>
-    <label class="btn primary">Scegli il PDF<input type="file" accept="application/pdf,.pdf" hidden id="impf"></label>
+  const m = modal('Importa estratto conto', `<p class="small muted">Carica l'estratto conto della carta American Express in <b>Excel</b> (consigliato) o in PDF, come lo scarichi da Amex. Il file viene letto su questo dispositivo e non viene inviato a nessuno.</p>
+    <label class="btn primary">Scegli il file<input type="file" accept=".xlsx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden id="impf"></label>
     <div id="impres"></div>`, { wide: true });
   $('#impf', m.el).onchange = async (e) => {
     const f = e.target.files[0];
@@ -1548,9 +1549,18 @@ async function importWizard() {
     const box = $('#impres', m.el);
     box.innerHTML = '<p class="muted">Leggo l\'estratto…</p>';
     try {
-      const pages = await readPdfLines(new Uint8Array(await f.arrayBuffer()));
-      if (!isAmex(pages)) throw new Error('Formato non riconosciuto: per ora l\'app legge gli estratti American Express. Mandami un esempio di questo formato e lo aggiungo.');
-      const parsed = parseAmex(pages);
+      const data = new Uint8Array(await f.arrayBuffer());
+      const unknown = 'Formato non riconosciuto: per ora l\'app legge gli estratti American Express (Excel o PDF). Mandami un esempio di questo formato e lo aggiungo.';
+      let parsed;
+      if (data[0] === 0x50 && data[1] === 0x4b) { // file Excel (archivio zip)
+        const sheets = await readXlsx(data);
+        if (!isAmexXlsx(sheets)) throw new Error(unknown);
+        parsed = parseAmexXlsx(sheets);
+      } else {
+        const pages = await readPdfLines(data);
+        if (!isAmex(pages)) throw new Error(unknown);
+        parsed = parseAmex(pages);
+      }
       if (!parsed.txns.length) throw new Error('Non ho trovato movimenti in questo PDF.');
       renderImport(box, setupImport(parsed, f.name), m);
     } catch (err) { box.innerHTML = `<p class="banner warn">${esc(err.message)}</p>`; }
@@ -1575,7 +1585,7 @@ function setupImport(parsed, fileName) {
   imp.openDate = openings.length ? openings[0].date : null;
   const seen = new Map();
   imp.rows = parsed.txns.map((t) => {
-    const base = `amex|${parsed.card}|${t.date}|${t.amount}|${t.credit ? 'c' : 'd'}|${merchantKey(t)}`;
+    const base = txnBaseKey(parsed.card, t);
     const n = (seen.get(base) || 0) + 1; seen.set(base, n);
     return { t, key: `${base}|${n}`, include: true, flags: [] };
   });

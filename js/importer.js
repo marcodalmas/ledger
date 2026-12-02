@@ -122,7 +122,11 @@ export function parseAmex(pages) {
       }
     }
   }
-  // Tipo di ogni movimento
+  return finalize(out);
+}
+
+// Tipo di ogni movimento e controlli di quadratura (comune a PDF ed Excel).
+function finalize(out) {
   for (const t of out.txns) {
     const n = norm(t.desc);
     if (/addebito in c\/c/.test(n)) t.kind = 'pagamento';
@@ -141,6 +145,97 @@ export function parseAmex(pages) {
   } else { out.check.ok = false; out.check.msgs.push('Riepilogo dell\'estratto non trovato'); }
   if (!out.txns.length) { out.check.ok = false; out.check.msgs.push('Nessun movimento trovato'); }
   return out;
+}
+
+// ---------- Estratto conto American Express in Excel (.xlsx) ----------
+// Foglio "Dettagli transazione": Data | Descrizione | Importo | Dettagli completi | … | Riferimento | Categoria
+// Foglio "Riepilogo transazioni": prodotto, periodo, carta, saldi.
+const MONTHS_EN = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12, gen: 1, mag: 5, giu: 6, lug: 7, ago: 8, set: 9, ott: 10, dic: 12 };
+const pad2 = (n) => String(n).padStart(2, '0');
+function excelDate(v) { // numero seriale di Excel
+  const d = new Date(Math.round((v - 25569) * 86400000));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+export function isAmexXlsx(sheets) {
+  const names = Object.keys(sheets);
+  const det = sheets[names.find((n) => /dettagli transazion/i.test(n))] || sheets[names[0]] || [];
+  const head = (det[0] || []).map((x) => String(x).toLowerCase());
+  const sum = sheets[names.find((n) => /riepilogo/i.test(n))] || [];
+  return head.includes('data') && head.includes('importo') && (head.some((h) => /compare sul tuo estratto/.test(h)) || sum.some((r) => /american express/i.test(String(r[1] || r[0]))));
+}
+
+export function parseAmexXlsx(sheets) {
+  const names = Object.keys(sheets);
+  const det = sheets[names.find((n) => /dettagli transazion/i.test(n))] || sheets[names[0]];
+  const sum = sheets[names.find((n) => /riepilogo/i.test(n))] || [];
+  const out = { issuer: 'American Express', product: '', card: '', closing: null, period: null, summary: null, txns: [], totals: {}, warnings: [], format: 'xlsx' };
+  // Riepilogo
+  for (const r of sum) {
+    const a = String(r[0] || ''), b = r[1];
+    const head = String(r[1] || '');
+    const pm = head.match(/^(.*?)\s*\/\s*(\d{1,2}) (\w{3}),? (\d{4}) a (\d{1,2}) (\w{3}),? (\d{4})/);
+    if (pm) {
+      out.product = pm[1].replace(/®/g, '').trim();
+      const mk = (d, m, y) => `${y}-${pad2(MONTHS_EN[m.toLowerCase()] || 1)}-${pad2(+d)}`;
+      out.period = { from: mk(pm[2], pm[3], pm[4]), to: mk(pm[5], pm[6], pm[7]) };
+      out.closing = out.period.to;
+    }
+    if (/^x{4}-x+-\d+$/i.test(a.trim())) out.card = a.trim().toLowerCase().replace(/^x+/i, (m) => m.toLowerCase());
+    if (typeof b === 'number') {
+      out.summary = out.summary || {};
+      if (/saldo precedente/i.test(a)) out.summary.prev = Math.round(b * 100);
+      else if (/pagamenti e crediti/i.test(a)) out.summary.credits = Math.round(Math.abs(b) * 100);
+      else if (/^addebiti/i.test(a)) out.summary.debits = Math.round(b * 100);
+      else if (/saldo totale/i.test(a)) out.summary.balance = Math.round(b * 100);
+    }
+  }
+  if (out.summary && (out.summary.debits == null || out.summary.credits == null)) out.summary = null;
+  // Movimenti
+  const head = det[0].map((x) => String(x).toLowerCase().trim());
+  const col = (re) => head.findIndex((h) => re.test(h));
+  const cDate = col(/^data$/), cDesc = col(/^descrizione$/), cAmt = col(/^importo$/), cDet = col(/dettagli completi/), cAs = col(/compare sul tuo estratto/), cRef = col(/riferimento/);
+  const rows = det.slice(1).filter((r) => r[cDate] !== '' && r[cAmt] !== '' && r[cAmt] != null);
+  // Le date testuali possono essere GG/MM/AAAA o MM/GG/AAAA: si sceglie quella coerente con il periodo dell'estratto.
+  const raw = rows.map((r) => r[cDate]);
+  const parseAs = (v, us) => {
+    if (typeof v === 'number') return excelDate(v);
+    const m = String(v).match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+    if (!m) return null;
+    const [a, b2] = [+m[1], +m[2]];
+    const [d, mo] = us ? [b2, a] : [a, b2];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    return `${m[3]}-${pad2(mo)}-${pad2(d)}`;
+  };
+  const fits = (us) => {
+    const ds = raw.map((v) => parseAs(v, us));
+    if (ds.some((d) => !d)) return -1;
+    if (!out.period) return ds.length;
+    const from = new Date(out.period.from); from.setDate(from.getDate() - 45);
+    const lo = from.toISOString().slice(0, 10);
+    return ds.filter((d) => d >= lo && d <= out.period.to).length;
+  };
+  const us = fits(true) > fits(false);
+  for (const r of rows) {
+    const desc = String((cAs >= 0 && r[cAs]) || r[cDesc] || '').trim();
+    const parts = desc.split(/\s{2,}/);
+    const amount = Number(r[cAmt]);
+    out.txns.push({
+      date: parseAs(r[cDate], us), booked: null,
+      merchant: parts[0] || desc, place: parts.slice(1).join(' '), desc: parts.join(' '),
+      amount: Math.round(Math.abs(amount) * 100), credit: amount < 0,
+      hint: cDet >= 0 ? String(r[cDet] || '').split('\n')[0].trim() : '',
+      ref: cRef >= 0 ? String(r[cRef] || '') : '',
+    });
+  }
+  out.txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return finalize(out);
+}
+
+// Chiave del movimento, uguale per PDF ed Excel: evita di importare due volte lo stesso estratto.
+export function txnBaseKey(card, t) {
+  const last = (String(card).match(/(\d{4,5})$/) || [])[1] || card;
+  return `amex|${last}|${t.date}|${t.amount}|${t.credit ? 'c' : 'd'}`;
 }
 
 // ---------- Classificazione ----------
