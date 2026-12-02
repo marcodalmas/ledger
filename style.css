@@ -127,6 +127,16 @@ input, select, textarea {
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
 textarea { resize: vertical; }
+/* Stessa altezza per campi, menu e date su Safari (Mac e iPhone), che altrimenti li disegna diversi */
+input:not([type=checkbox]):not([type=radio]):not([type=file]), select { height: 44px; min-height: 0; }
+select {
+  -webkit-appearance: none; appearance: none; padding-right: 34px; line-height: 1.2;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238a8f98' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 8px;
+}
+input[type=date] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; line-height: 1.2; }
+input[type=date]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+input[type=date]::-webkit-datetime-edit { padding: 0; }
 input[type=file] { padding: 8px; }
 label.check { display: flex; align-items: center; gap: .5rem; color: var(--ink); font-weight: 500; font-size: .9rem; min-height: 44px; }
 label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
@@ -170,7 +180,8 @@ label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-
 .lines td { padding: 3px; vertical-align: middle; }
 .lines td:nth-child(2), .lines td:nth-child(3) { width: 26%; }
 .lines td:last-child { width: 36px; }
-.lines select, .lines input { padding: 8px; min-height: 40px; font-size: 15px; }
+.lines select, .lines input { padding: 8px; height: 40px; font-size: 15px; }
+.lines select { padding-right: 28px; background-position: right 8px center; }
 
 /* Elenchi */
 .entries { list-style: none; margin: 0; padding: 0; }
@@ -196,7 +207,7 @@ label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-
 .op-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: 6px 0; border-top: 1px solid var(--line); }
 .op-row input { max-width: 150px; text-align: right; }
 .filters label { margin: .3rem 0; }
-.filters .row input { min-height: 40px; }
+.filters .row input { height: 40px; }
 
 /* Report */
 .report { padding: 6px 10px 12px; overflow-x: auto; }
@@ -272,7 +283,7 @@ table.rep.how-tab td { padding: 6px 4px; }
 .imp-row.off { opacity: .55; }
 .imp-top { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
 .imp-desc { min-width: 0; overflow-wrap: anywhere; }
-.imp-row select { margin-top: 6px; min-height: 40px; padding: 8px 10px; }
+.imp-row select { margin-top: 6px; height: 40px; padding: 8px 34px 8px 10px; }
 .imp-row select.todo { border-color: var(--warn); }
 .imp-opts { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .imp-opts label.check { min-height: 34px; font-size: .85rem; }
