@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
