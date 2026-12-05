@@ -1,4 +1,4 @@
-# Bilancio personale — guida
+# The Ledger — guida
 
 Un'app per tenere il bilancio personale come quello di un'azienda: **conto economico, stato patrimoniale, rendiconto finanziario e indici**, con chiusura annuale al 31/12. Funziona su iPhone e su Mac, anche offline.
 

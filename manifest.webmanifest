@@ -1,6 +1,6 @@
 {
-  "name": "Bilancio personale",
-  "short_name": "Bilancio",
+  "name": "The Ledger",
+  "short_name": "The Ledger",
   "description": "Conto economico, stato patrimoniale e rendiconto finanziario personali.",
   "lang": "it",
   "start_url": "./",

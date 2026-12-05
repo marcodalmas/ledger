@@ -1,4 +1,4 @@
-// app.js — Interfaccia del Bilancio personale.
+// app.js — Interfaccia di The Ledger.
 import {
   GROUPS, TYPES, Ledger, defaultAccounts, makeEntry, validateEntry, expense, income, transfer, installment,
   openingLines, valuationLines, toCents, today, yearOf, ymd, parseYmd, pad, minDate,
@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.5.4';
+const VERSION = '1.6.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -87,7 +87,7 @@ const parseAmount = (v) => { const n = toNumber(String(v || '').trim()); return 
 function accountOptions(filterFn, selected, { empty = false } = {}) {
   const list = accs().filter(filterFn);
   const groups = Object.keys(GROUPS).sort((a, b) => Object.keys(TYPES).indexOf(GROUPS[a].type) - Object.keys(TYPES).indexOf(GROUPS[b].type) || GROUPS[a].order - GROUPS[b].order);
-  let html = empty ? '<option value="">—</option>' : '';
+  let html = empty ? `<option value="">${typeof empty === 'string' ? esc(empty) : '—'}</option>` : '';
   for (const g of groups) {
     const items = list.filter((a) => a.group === g).sort((a, b) => a.name.localeCompare(b.name, 'it'));
     if (!items.length) continue;
@@ -228,7 +228,7 @@ function shell(html) { $('#root').innerHTML = html; }
 
 function renderSetup() {
   shell(`<div class="setup">
-    <div class="brand"><div class="logo">B</div><h1>Bilancio personale</h1><p class="muted">Conto economico, stato patrimoniale e rendiconto finanziario della tua vita, come in azienda.</p></div>
+    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1><p class="muted">Conto economico, stato patrimoniale e rendiconto finanziario della tua vita, come in azienda.</p></div>
     <section class="card">
       <h2>Nuovo archivio</h2>
       <p class="muted small">Tutti i dati vengono cifrati con questa password, sul dispositivo. Nessuno può leggerli senza: nemmeno chi gestisce il database. Se la perdi, i dati non si recuperano: salvala nel Portachiavi iCloud o nel tuo gestore password.</p>
@@ -290,7 +290,7 @@ function renderSetup() {
 
 function renderLock() {
   shell(`<div class="setup lock">
-    <div class="brand"><div class="logo">B</div><h1>Bilancio personale</h1></div>
+    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1></div>
     <form class="card" id="unlock-form">
       <label>Password dell'archivio<input type="password" id="pw" autocomplete="current-password" autofocus></label>
       <button class="btn primary full" type="submit">Sblocca</button>
@@ -336,7 +336,7 @@ const TABS = [
 ];
 
 function renderMain() {
-  shell(`<header class="top"><div class="title"><div class="logo sm">B</div><span>Bilancio personale</span></div>
+  shell(`<header class="top"><div class="title"><div class="logo sm">L</div><span>The Ledger</span></div>
       <div class="top-right"><button id="sync-pill" class="pill local"></button><button class="icon-btn" id="lockbtn" aria-label="Blocca" title="Blocca">🔒</button></div></header>
     <nav class="tabs">${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}</nav>
     <main id="view"></main>`);
@@ -754,15 +754,14 @@ function viewMovimenti(v) {
   if (F.q) { const q = F.q.toLowerCase(); list = list.filter((e) => (e.desc || '').toLowerCase().includes(q) || e.lines.some((l) => accName(l.acc).toLowerCase().includes(q))); }
   const totIn = list.reduce((s, e) => s + (entrySummary(e).kind === 'in' ? entrySummary(e).amount : 0), 0);
   const totOut = list.reduce((s, e) => s + (entrySummary(e).kind === 'out' ? entrySummary(e).amount : 0), 0);
-  v.innerHTML = `<section class="card filters">
-      <div class="grid3">
-        <label>Anno<select id="fy">${years.map((y) => `<option ${y === Number(F.year) ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
-        <label>Mese<select id="fm"><option value="">Tutti</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(F.month) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
-        <label>Conto<select id="fa">${accountOptions(() => true, F.acc, { empty: true })}</select></label>
+  v.innerHTML = `<section class="mbar">
+      <div class="mbar-row">
+        <select id="fy" aria-label="Anno">${years.map((y) => `<option ${y === Number(F.year) ? 'selected' : ''}>${y}</option>`).join('')}</select>
+        <select id="fm" aria-label="Mese"><option value="">Tutti i mesi</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(F.month) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>
+        <select id="fa" aria-label="Conto">${accountOptions(() => true, F.acc, { empty: 'Tutti i conti' })}</select>
       </div>
-      <div class="row"><input id="fq" class="grow" placeholder="Cerca" value="${esc(F.q)}"><label class="check"><input type="checkbox" id="fd" ${F.deductible ? 'checked' : ''}> Solo 730</label></div>
-      <div class="row between small"><span>${list.length} movimenti</span><span><span class="in">+${eur(totIn)}</span> · <span class="out">${eur(-totOut)}</span></span></div>
-      <div class="row"><button class="link" id="csv">Esporta questi movimenti (CSV)</button></div>
+      <div class="mbar-row"><input id="fq" type="search" placeholder="Cerca" value="${esc(F.q)}"><label class="chip-check"><input type="checkbox" id="fd" ${F.deductible ? 'checked' : ''}><span>Solo 730</span></label></div>
+      <div class="mbar-sum small"><span>${list.length} moviment${list.length === 1 ? 'o' : 'i'} · <span class="in">+${eur(totIn)}</span> · <span class="out">${eur(-totOut)}</span></span><button class="link small" id="csv">Esporta CSV</button></div>
     </section>
     <section id="list">${entryList(list)}</section>`;
   const set = (k, val) => { F[k] = val; viewMovimenti(v); };
@@ -803,13 +802,13 @@ function periodControls(v, again) {
   const p = periodFor(app.year);
   const pp = prevPeriod(p);
   const hasPrev = app.ledger.firstDate() <= pp.to && app.compare;
-  const html = `<section class="card filters">
-      <div class="grid3">
-        <label>Esercizio<select id="by">${years.map((y) => `<option ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select></label>
-        <label>Situazione al<input type="date" id="bd" value="${p.to}" min="${p.from}" max="${app.year}-12-31"></label>
-        <label class="check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}> Confronta ${app.year - 1}</label>
-      </div>
-      <p class="small muted">${app.ledger.isClosed(app.year) ? `Esercizio chiuso.` : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se oggi fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`}</p>
+  const closed = app.ledger.isClosed(app.year);
+  const note = closed ? 'Esercizio chiuso.' : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`;
+  const html = `<section class="pbar" title="${esc(note)}">
+      <select id="by" aria-label="Esercizio">${years.map((y) => `<option value="${y}" ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select>
+      <span class="pbar-al">al</span>
+      <input type="date" id="bd" aria-label="Situazione al" value="${p.to}" min="${p.from}" max="${app.year}-12-31">
+      <label class="chip-check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}><span>vs ${app.year - 1}</span></label>
     </section>`;
   const bind = () => {
     $('#by').onchange = (e) => { app.year = Number(e.target.value.slice(0, 4)); app.asOf = null; again(); };
@@ -827,29 +826,16 @@ function viewIndici(v) {
 }
 
 function viewBilancio(v) {
-  const years = yearsRange();
-  if (!years.includes(app.year)) app.year = years[0];
-  const p = periodFor(app.year);
-  const pp = prevPeriod(p);
-  const hasPrev = app.ledger.firstDate() <= pp.to && app.compare;
+  const { p, pp, html, bind } = periodControls(v, () => viewBilancio(v));
   if (app.report === 'ind') app.report = 'ce';
   const R = [['ce', 'Conto economico'], ['sp', 'Stato patrimoniale'], ['rf', 'Rendiconto'], ['mesi', 'Mesi']];
-  v.innerHTML = `<section class="card filters">
-      <div class="grid3">
-        <label>Esercizio<select id="by">${years.map((y) => `<option ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select></label>
-        <label>Situazione al<input type="date" id="bd" value="${p.to}" min="${p.from}" max="${app.year}-12-31"></label>
-        <label class="check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}> Confronta ${app.year - 1}</label>
-      </div>
-      <p class="small muted">${app.ledger.isClosed(app.year) ? `Esercizio chiuso.` : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se oggi fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`}</p>
-    </section>
+  v.innerHTML = `${html}
     <div class="seg wide">${R.map(([k, l]) => `<button data-r="${k}" class="${app.report === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <section id="rep" class="card report"></section>`;
-  $('#by').onchange = (e) => { app.year = Number(e.target.value.slice(0, 4)); app.asOf = null; viewBilancio(v); };
-  $('#bd').onchange = (e) => { app.asOf = e.target.value || null; viewBilancio(v); };
-  $('#bc').onchange = (e) => { app.compare = e.target.checked; viewBilancio(v); };
+  bind();
   $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) { app.report = b.dataset.r; viewBilancio(v); } };
   const rep = $('#rep');
-  const draw = () => ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, hasPrev ? pp : null);
+  const draw = () => ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, pp);
   draw();
   rep.onclick = (e) => {
     const t = e.target.closest('[data-toggle]');
@@ -1417,7 +1403,7 @@ function viewAltro(v) {
     <p class="small muted">Elimina tutte le registrazioni (saldi di apertura compresi) e gli esercizi chiusi, su tutti i dispositivi collegati. Restano conti, categorie, fonti di importazione, regole imparate, password e database. Prima viene salvato un backup.</p>
     <div class="actions wrap"><button class="btn danger" data-reset>Elimina tutte le registrazioni</button></div>
   </section>
-  <p class="center small muted">Bilancio personale ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
+  <p class="center small muted">The Ledger ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
 
   // Esercizi
   v.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closingWizard(Number(b.dataset.close))));

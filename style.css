@@ -299,3 +299,25 @@ table.rep.how-tab td { padding: 6px 4px; }
 .src.add { border-style: dashed; background: transparent; }
 .src-step { border-top: 1px solid var(--line); padding-top: 6px; }
 .imp-dest { margin: 8px 0 0; }
+
+/* Barre compatte di periodo (Bilancio, Indici) e filtri (Movimenti) */
+.pbar { display: flex; align-items: center; gap: .45rem; margin: 0 0 12px; }
+.pbar select, .pbar input#bd, .mbar select, .mbar input#fq { height: 38px; font-size: .92rem; border-radius: 10px; }
+.pbar select { flex: 0 0 auto; width: 92px; padding-left: 10px; padding-right: 28px; background-position: right 10px center; }
+.pbar-al { color: var(--muted); font-size: .88rem; }
+.pbar input[type=date] { flex: 1 1 auto; width: auto; min-width: 0; padding: 0 10px; }
+.chip-check { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; cursor: pointer; }
+.chip-check input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.chip-check span {
+  display: inline-flex; align-items: center; height: 38px; padding: 0 12px; border-radius: 10px; white-space: nowrap;
+  border: 1px solid var(--line); background: var(--soft); color: var(--muted); font-size: .88rem; font-weight: 600;
+}
+.chip-check input:checked + span { background: color-mix(in srgb, var(--accent) 14%, var(--card)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+.chip-check input:focus-visible + span { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.mbar { margin: 0 0 12px; }
+.mbar-row { display: flex; gap: .45rem; margin-bottom: .45rem; }
+.mbar-row select { flex: 1 1 0; min-width: 0; padding-left: 10px; padding-right: 26px; background-position: right 9px center; text-overflow: ellipsis; }
+.mbar-row select#fy { flex: 0 0 86px; }
+.mbar-row input[type=search] { flex: 1; min-width: 0; -webkit-appearance: none; appearance: none; }
+.mbar-sum { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: 0 4px; color: var(--muted); }
+.mbar-sum .link { padding: 0; min-height: 0; }
