@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -37,6 +37,25 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 const MONTHS = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
 const CURRENCIES = ['EUR', 'USD', 'MXN', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'BRL', 'CNY', 'DKK', 'NOK', 'SEK', 'PLN', 'CZK', 'HUF', 'TRY', 'AED', 'THB'];
 const LS_BACKUP = 'bp.lastBackup';
+const LS_SNOOZE = 'bp.backupSnooze';
+const BACKUP_FREQ = [['day', 'Ogni giorno', 1], ['week', 'Ogni settimana', 7], ['2weeks', 'Ogni due settimane', 14], ['month', 'Ogni mese', 30], ['never', 'Mai', 0]];
+const BACKUP_FILE = 'the-ledger-backup.json';
+function lastBackup() { return Math.max(Number(localStorage.getItem(LS_BACKUP) || 0), Number(app.state?.cfg?.lastBackup || 0)); }
+function backupDue() {
+  const f = BACKUP_FREQ.find(([k]) => k === (app.state.cfg.backupFreq || 'week')) || BACKUP_FREQ[1];
+  if (!f[2] || app.state.entries.size < 1) return false;
+  if (Date.now() < Number(localStorage.getItem(LS_SNOOZE) || 0)) return false;
+  const last = lastBackup();
+  // Scade a mezzanotte del giorno previsto, così il promemoria compare all'apertura di quel giorno.
+  const due = new Date(last); due.setHours(0, 0, 0, 0); due.setDate(due.getDate() + f[2]);
+  return !last || Date.now() >= due.getTime();
+}
+function backupReminder() {
+  if (!backupDue()) return '';
+  const last = lastBackup();
+  return `<div class="banner warn" id="bkrem"><div><b>È ora di fare il backup</b><br><span class="small">${last ? 'Ultimo backup ' + ago(last) : 'Non hai ancora fatto un backup'}.</span></div>
+    <div class="bk-acts"><button class="btn sm ghost" data-bk-later>Più tardi</button><button class="btn sm primary" data-bk-now>Esegui backup ora</button></div></div>`;
+}
 const LS_RECEIPT = 'bp.receiptMode';
 
 const app = {
@@ -356,7 +375,21 @@ function render() {
   delete v.dataset.bound;
   old.replaceWith(v);
   ({ registra: viewRegistra, movimenti: viewMovimenti, bilancio: viewBilancio, indici: viewIndici, conti: viewConti, altro: viewAltro })[app.tab](v);
+  showBackupReminder(v);
   renderStatus();
+}
+function showBackupReminder(v) {
+  $('#bkrem')?.remove();
+  const html = backupReminder();
+  if (!html) return;
+  v.insertAdjacentHTML('afterbegin', html);
+  const el = $('#bkrem');
+  $('[data-bk-now]', el).onclick = () => exportBackup();
+  $('[data-bk-later]', el).onclick = () => {
+    const t = new Date(); t.setHours(24, 0, 0, 0);
+    localStorage.setItem(LS_SNOOZE, String(t.getTime()));
+    el.remove();
+  };
 }
 
 // ---------------- Registra ----------------
@@ -364,8 +397,6 @@ function banners() {
   let html = '';
   const hasOpening = [...app.state.entries.values()].some((e) => e.source === 'apertura' && !e.deleted);
   if (!hasOpening) html += `<div class="banner info"><div><b>Inserisci la situazione di partenza</b><br><span class="small">Saldi di conti e carte, valore di case, auto, azioni e debiti residui. Serve per lo stato patrimoniale.</span></div><button class="btn sm" data-act="opening">Inizia</button></div>`;
-  const last = Number(localStorage.getItem(LS_BACKUP) || 0);
-  if (app.state.entries.size > 5 && Date.now() - last > 7 * 86400000) html += `<div class="banner warn"><div><b>Backup</b><br><span class="small">${last ? 'Ultimo backup ' + ago(last) : 'Non hai ancora fatto un backup'}. Salvalo su iCloud Drive.</span></div><button class="btn sm" data-act="backup">Salva</button></div>`;
   const open = openPastYears();
   if (open.length) html += `<div class="banner info"><div><b>Esercizio ${open[0]} da chiudere</b><br><span class="small">La chiusura guidata verifica i saldi, aggiorna le valutazioni e blocca l'anno.</span></div><button class="btn sm" data-act="close" data-year="${open[0]}">Chiudi</button></div>`;
   return html;
@@ -1068,9 +1099,8 @@ function repInd(el, p, pp) {
   cur.forEach((r, i) => {
     if (r.area !== area) { html += `${area ? '</div>' : ''}<h3 class="sec">${esc(r.area)}</h3><div class="ratios">`; area = r.area; }
     const st = r.value == null ? '' : r.good && r.good(r.value) ? 'good' : r.warn && r.warn(r.value) ? 'warn' : '';
-    html += `<div class="ratio ${st}"><div class="r-label">${esc(r.label)}</div><div class="r-val">${fmtRatio(r)}</div>
-      ${prev ? `<div class="small muted">${yearOf(pp.to)}: ${fmtRatio(prev[i])}</div>` : ''}
-      <button class="link small how" data-how="${i}">Come si calcola</button></div>`;
+    html += `<div class="ratio ${st}" data-how="${i}" role="button" tabindex="0" aria-label="${esc(r.label)}: come si calcola"><div class="r-head"><span class="r-label">${esc(r.label)}</span><span class="info" aria-hidden="true">i</span></div><div class="r-val">${fmtRatio(r)}</div>
+      ${prev ? `<div class="small muted">${yearOf(pp.to)}: ${fmtRatio(prev[i])}</div>` : ''}</div>`;
   });
   el.innerHTML = `${html}</div>
     <p class="small muted">Verde e arancione indicano soglie prudenziali di riferimento, non regole. Gli indici sui flussi si riferiscono al periodo (riportati all'anno dove serve), quelli patrimoniali alla data scelta.</p>`;
@@ -1078,6 +1108,7 @@ function repInd(el, p, pp) {
     const b = e.target.closest('[data-how]');
     if (b) howModal(cur[Number(b.dataset.how)], prev && prev[Number(b.dataset.how)], p, pp);
   };
+  el.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-how]')) { e.preventDefault(); e.target.click(); } };
 }
 
 function howModal(r, pr, p, pp) {
@@ -1329,7 +1360,7 @@ async function reopenYear(year) {
 function viewAltro(v) {
   const s = app.sync, ai = app.ai, cfg = app.state.cfg;
   const years = yearsRange().slice().reverse();
-  const lastB = Number(localStorage.getItem(LS_BACKUP) || 0);
+  const lastB = lastBackup();
   const mode = localStorage.getItem(LS_RECEIPT) || (aiReady(ai) ? 'ai' : 'local');
   v.innerHTML = `
   <section class="card"><h2>Esercizi</h2>
@@ -1388,7 +1419,9 @@ function viewAltro(v) {
   </section>
 
   <section class="card"><h2>Backup ed esportazione</h2>
-    <p class="small muted">${lastB ? 'Ultimo backup ' + ago(lastB) : 'Nessun backup ancora'}. Il backup è cifrato: su iPhone scegli «Salva su File» → iCloud Drive.</p>
+    <p class="small muted">${lastB ? 'Ultimo backup ' + ago(lastB) : 'Nessun backup ancora'}. Il backup è cifrato e si chiama sempre «${BACKUP_FILE}»: su iPhone scegli «Salva su File», sempre nella stessa cartella di iCloud Drive, e conferma «Sostituisci» per sovrascrivere il precedente.</p>
+    <label>Promemoria backup<select id="bkfreq">${BACKUP_FREQ.map(([k, l]) => `<option value="${k}" ${(cfg.backupFreq || 'week') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="small muted">Quando è il momento, all'apertura dell'app compare l'avviso «Esegui backup ora».</p>
     <div class="actions wrap"><button class="btn primary" data-backup>Salva backup cifrato</button><label class="btn">Ripristina backup<input type="file" accept=".json,application/json" hidden data-restore></label></div>
     <div class="actions wrap"><button class="btn" data-csv>Tutte le scritture (CSV)</button><button class="btn" data-json>Dati leggibili (JSON)</button></div>
     <p class="small muted">CSV e JSON leggibili non sono cifrati: conservali con cura. Il formato è standard (partita doppia) e si apre con Excel, Numbers o qualunque altro software.</p>
@@ -1465,6 +1498,7 @@ function viewAltro(v) {
 
   // Backup
   $('[data-backup]', v).onclick = exportBackup;
+  $('#bkfreq', v).onchange = async (e) => { localStorage.removeItem(LS_SNOOZE); await persistCfg({ backupFreq: e.target.value }); toast('Promemoria aggiornato'); };
   $('[data-restore]', v).onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -1523,14 +1557,17 @@ async function resetEntries() {
 
 async function exportBackup() {
   const data = await app.store.exportBackup();
-  const name = `bilancio-backup-${today()}.json`;
+  const name = BACKUP_FILE;
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   try {
     const file = new File([blob], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Mac/.test(navigator.userAgent) && 'ontouchend' in document) {
-      await navigator.share({ files: [file], title: 'Backup bilancio' });
+      await navigator.share({ files: [file], title: 'Backup The Ledger' });
     } else download(blob, name);
-    localStorage.setItem(LS_BACKUP, String(Date.now()));
+    const now = Date.now();
+    localStorage.setItem(LS_BACKUP, String(now));
+    localStorage.removeItem(LS_SNOOZE);
+    await persistCfg({ lastBackup: now });
     toast('Backup pronto');
     render();
   } catch (e) { if (e.name !== 'AbortError') toast(e.message, 'err'); }
