@@ -84,6 +84,17 @@ Carichi l'estratto American Express in **Excel** (consigliato) o in PDF, come lo
 - *Carta Flexia*: solo data, esercente e importo (niente categorie né totali), quindi all'inizio l'app chiede di più e poi impara.
 - Questi file non contengono i totali dell'estratto: dopo l'importazione conviene confrontare il saldo con quello della banca.
 
+## Titoli da The Portfolio
+
+Se usi The Portfolio, il bilancio prende da lì i dati dei titoli, senza inserimenti a mano (Altro → The Portfolio):
+
+- **Conto economico** (gestione degli investimenti): dividendi lordi, plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), costi del broker; le ritenute estere tra le imposte. Ognuno alla sua data, dai saldi di apertura in poi.
+- **Patrimonio netto**: la differenza tra valore di mercato (titoli + liquidità sul conto del broker) e valore contabile va nella *Riserva di valutazione titoli*, così l'EAT non oscilla con la borsa.
+- **Valutazione a fine giornata**: si usano i prezzi di chiusura dell'ultimo giorno di borsa concluso, pubblicati da The Portfolio quando lo apri.
+- **Versamenti**: restano quelli importati dall'estratto conto della banca (giroconto verso il conto dei titoli). Se un versamento su DEGIRO non è ancora stato importato, Altro lo segnala; il patrimonio resta giusto.
+
+The Ledger legge e basta: i dati arrivano dall'archivio di The Portfolio sullo stesso dispositivo o dal database (tabella `portfolio_records`). Non registrare a mano dividendi o valutazioni del conto titoli, per non contarli due volte.
+
 ## Come funziona la contabilità
 
 **Partita doppia.** Ogni movimento è una scrittura con dare e avere, sempre in pareggio. Per questo i tre prospetti tornano sempre tra loro.

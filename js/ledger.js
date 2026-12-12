@@ -22,6 +22,7 @@ export const GROUPS = {
   debiti_lungo:   { type: 'liability', label: 'Debiti a medio-lungo termine', cf: 'fin', order: 1 },
   debiti_breve:   { type: 'liability', label: 'Debiti a breve termine', cf: 'op', order: 2 },
   patrimonio:     { type: 'equity', label: 'Patrimonio iniziale', cf: 'fin', order: 1 },
+  riserve:        { type: 'equity', label: 'Riserve di valutazione', cf: 'fin', order: 2, virtual: true },
   ricavi:         { type: 'income', label: 'Entrate correnti', cf: 'op', order: 1 },
   proventi_fin:   { type: 'income', label: 'Proventi finanziari', cf: 'op', order: 2 },
   rivalutazioni:  { type: 'income', label: 'Rivalutazioni', cf: 'op', order: 3 },
@@ -59,13 +60,13 @@ const CEE_BY_ID = {
   e_casa: 'B7', e_manut: 'B7', e_rist: 'B7', e_automan: 'B7', e_trasp: 'B7', e_salute: 'B7', e_figli: 'B7', e_sport: 'B7',
   e_svago: 'B7', e_abbon: 'B7', e_viaggi: 'B7', e_assic: 'B7', e_comm: 'B7',
   e_affitto: 'B8', e_pers: 'B9', amm: 'B10', e_tasse: 'B14', e_regali: 'B14', e_altro: 'B14', e_sopr: 'B14', e_donaz: 'B14',
-  e_intp: 'C17', e_minus: 'C17', e_sval: 'D19', e_irpef: 'E20',
+  e_intp: 'C17', e_minus: 'C17', e_sval: 'D19', e_irpef: 'E20', pf_comm: 'C17', pf_rit: 'E20',
 };
 const CEE_BY_GROUP = { ricavi: 'A5', proventi_fin: 'C16', rivalutazioni: 'D18', straord_att: 'A5', costi: 'B7', ammortamenti: 'B10', oneri_fin: 'C17', svalutazioni: 'D19', straord_pass: 'B14', imposte: 'E20' };
 export const ceeOf = (a) => (a.cee && CEE[a.cee] ? a.cee : CEE_BY_ID[a.id] || CEE_BY_GROUP[a.group]);
 
 // Area di gestione: corrente (lavoro e tenore di vita) o patrimoniale (investimenti, immobili a reddito).
-const PATR_IDS = ['r_affitti', 'r_div', 'r_int', 'r_plus', 'e_minus', 'e_ired_imp', 'e_ired_sp'];
+const PATR_IDS = ['r_affitti', 'r_div', 'r_int', 'r_plus', 'e_minus', 'e_ired_imp', 'e_ired_sp', 'pf_comm'];
 export const areaOf = (a) => a.area || (PATR_IDS.includes(a.id) || a.group === 'proventi_fin' ? 'patr' : 'corr');
 
 // Sezione del conto economico riclassificato a cui appartiene un conto di entrata o di costo.
@@ -96,7 +97,15 @@ export const SP_SCHEMA = {
 export const VIRTUAL_ACCOUNTS = [
   { id: 'amm', code: '9100', name: 'Ammortamenti', type: 'expense', group: 'ammortamenti', virtual: true },
   { id: 'risc', code: '1600', name: 'Risconti attivi', type: 'asset', group: 'risconti', virtual: true },
+  // Conti alimentati da The Portfolio (vedi Ledger._portfolio).
+  { id: 'pf_comm', code: '6140', name: 'Commissioni e costi del broker', type: 'expense', group: 'oneri_fin', area: 'patr', virtual: true },
+  { id: 'pf_rit', code: '6420', name: 'Ritenute estere sui dividendi', type: 'expense', group: 'imposte', virtual: true },
+  { id: 'pf_ris', code: '3200', name: 'Riserva di valutazione titoli', type: 'equity', group: 'riserve', virtual: true },
 ];
+
+// Conti del piano usati per i dati di The Portfolio; se l'utente li ha eliminati si usano quelli virtuali.
+const PF_ACC = { div: ['r_div', 'pf_div', 'Dividendi', 'proventi_fin', 'income'], plus: ['r_plus', 'pf_plus', 'Plusvalenze realizzate', 'proventi_fin', 'income'],
+  minus: ['e_minus', 'pf_minus', 'Minusvalenze realizzate', 'oneri_fin', 'expense'], int: ['r_int', 'pf_int', 'Interessi attivi', 'proventi_fin', 'income'] };
 
 // Piano dei conti iniziale (modificabile dall'utente).
 export function defaultAccounts() {
@@ -176,6 +185,9 @@ export const maxDate = (a, b) => (a > b ? a : b);
 // entry = { id, date, desc, lines:[{acc, d, c}] (centesimi), source, spread:{months}, tags:[], fx }
 
 export class Ledger {
+  // Dati pubblicati da The Portfolio ({ acc, events, vals }), impostati dall'app; null se non collegato.
+  static feed = null;
+
   constructor(state) {
     this.state = state;
     this._cache = new Map();
@@ -185,11 +197,23 @@ export class Ledger {
 
   accountsAll() {
     const list = [...this.state.accounts.values()].filter((a) => !a.deleted);
-    return [...list, ...VIRTUAL_ACCOUNTS];
+    return [...list, ...VIRTUAL_ACCOUNTS, ...this._pfFallback()];
   }
 
   account(id) {
-    return this.state.accounts.get(id) || VIRTUAL_ACCOUNTS.find((a) => a.id === id);
+    return this.state.accounts.get(id) || VIRTUAL_ACCOUNTS.find((a) => a.id === id) || this._pfFallback().find((a) => a.id === id);
+  }
+
+  // Conto per un tipo di dato di The Portfolio: quello del piano dei conti o, se eliminato, uno virtuale.
+  _pfAcc(kind) {
+    const [id, vid] = PF_ACC[kind];
+    const a = this.state.accounts.get(id);
+    return a && !a.deleted ? id : vid;
+  }
+  _pfFallback() {
+    if (!Ledger.feed) return [];
+    return Object.values(PF_ACC).filter(([id]) => { const a = this.state.accounts.get(id); return !a || a.deleted; })
+      .map(([, vid, name, group, type]) => ({ id: vid, code: '', name, type, group, area: 'patr', virtual: true }));
   }
 
   entriesSorted() {
@@ -249,9 +273,87 @@ export class Ledger {
       if (acc.deleted || !acc.depr || !(acc.depr.years > 0)) continue;
       out.push(...this._depreciation(acc, asOf, out));
     }
+    out.push(...this._portfolio(asOf, out));
     out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     this._cache.set(key, out);
     return out;
+  }
+
+  // ---- Titoli da The Portfolio ----
+  // Dalla data dei saldi di apertura in poi:
+  // - conto economico: dividendi lordi, ritenute estere, plus/minusvalenze realizzate (LIFO, commissioni comprese),
+  //   costi del broker, interessi; ognuno alla sua data, contro il conto dei titoli;
+  // - patrimonio netto: alla data dell'ultima valutazione disponibile, la differenza tra valore di mercato
+  //   (titoli + liquidità sul conto del broker) e valore contabile va nella «Riserva di valutazione titoli».
+  // I versamenti dal conto corrente restano quelli importati dalla banca: quelli visti da The Portfolio servono solo
+  // a non scambiare per plusvalenza un versamento non ancora importato.
+  _portfolio(asOf, real) {
+    const f = Ledger.feed;
+    const res = [];
+    if (!f || !f.acc || !this.state.accounts.get(f.acc) || this.state.accounts.get(f.acc).deleted) return res;
+    const open = this.openingDate();
+    if (!open || open > asOf) return res;
+    const A = f.acc;
+    const push = (date, acc, cents, desc, kind) => {
+      if (!cents) return;
+      const entry = { id: `pf-${kind}-${date}-${res.length}`, date, desc, source: 'portfolio', lines: [] };
+      res.push({ date, acc: A, amt: cents, entry, virtual: true, kind: 'portfolio' });
+      res.push({ date, acc, amt: -cents, entry, virtual: true, kind: 'portfolio' });
+    };
+    let dep = 0;
+    for (const e of f.events || []) {
+      if (e.d < open || e.d > asOf) continue;
+      const nm = e.n ? ' ' + e.n : '';
+      if (e.k === 'div') {
+        push(e.d, this._pfAcc('div'), toCents(e.gross), 'Dividendo' + nm, 'div');
+        push(e.d, 'pf_rit', -toCents(e.wh), 'Ritenuta estera' + nm, 'rit');
+        push(e.d, 'pf_comm', -toCents(e.fx), 'Costo del cambio sul dividendo' + nm, 'fx');
+      } else if (e.k === 'sale') {
+        const c = toCents(e.pl);
+        push(e.d, this._pfAcc(c >= 0 ? 'plus' : 'minus'), c, (c >= 0 ? 'Plusvalenza' : 'Minusvalenza') + ' realizzata' + nm, 'sale');
+      } else if (e.k === 'fee') push(e.d, 'pf_comm', -toCents(e.amt), e.n || 'Costi del broker', 'fee');
+      else if (e.k === 'int') push(e.d, this._pfAcc('int'), toCents(e.amt), e.n || 'Interessi', 'int');
+      else if (e.k === 'dep') dep += toCents(e.amt);
+    }
+    // Valutazione: l'ultima disponibile entro la data richiesta.
+    const v = (f.vals || []).filter((x) => x.d >= open && x.d <= asOf).pop();
+    if (v) {
+      const upTo = (list, pred) => list.filter((p) => p.acc === A && p.date <= v.d && (!pred || pred(p))).reduce((t, p) => t + p.amt, 0);
+      const isTransfer = (p) => p.entry.source !== 'apertura' && p.entry.lines && p.entry.lines.length > 1
+        && p.entry.lines.every((l) => l.acc === A || (this.account(l.acc) || {}).group === 'liquidita');
+      const realBook = upTo(real);
+      const transfers = upTo(real, (p) => !p.virtual && isTransfer(p));
+      const depTo = (f.events || []).filter((e) => e.k === 'dep' && e.d >= open && e.d <= v.d).reduce((t, e) => t + toCents(e.amt), 0);
+      const auto = upTo(res);
+      const market = toCents(v.sec) + toCents(v.cash);
+      const plug = market - (realBook - transfers) - depTo - auto;
+      push(v.d, 'pf_ris', plug, 'Valutazione dei titoli al valore di mercato', 'val');
+    }
+    this._pfInfo = { asOf, dep };
+    return res;
+  }
+
+  openingDate() {
+    const ap = this.entriesSorted().find((e) => e.source === 'apertura');
+    return ap ? ap.date : null;
+  }
+
+  // Situazione del collegamento con The Portfolio a una data (per la pagina Altro e i controlli).
+  portfolioStatus(asOf) {
+    const f = Ledger.feed;
+    if (!f || !f.acc) return null;
+    const open = this.openingDate();
+    const A = f.acc;
+    const ps = this.postings(asOf);
+    const v = (f.vals || []).filter((x) => (!open || x.d >= open) && x.d <= asOf).pop() || null;
+    const sum = (pred) => ps.filter(pred).reduce((t, p) => t + p.amt, 0);
+    const pf = (k) => -sum((p) => p.kind === 'portfolio' && p.entry.id.startsWith('pf-' + k + '-') && p.acc !== A);
+    const isTransfer = (p) => !p.virtual && p.acc === A && p.entry.source !== 'apertura' && p.entry.lines.length > 1
+      && p.entry.lines.every((l) => l.acc === A || (this.account(l.acc) || {}).group === 'liquidita');
+    const transfers = sum(isTransfer);
+    const dep = (f.events || []).filter((e) => e.k === 'dep' && open && e.d >= open && e.d <= asOf).reduce((t, e) => t + toCents(e.amt), 0);
+    return { open, val: v, book: this.balanceOf(A, asOf), div: pf('div'), rit: -pf('rit'), sale: pf('sale'), fee: -(pf('fee') + pf('fx')), int: pf('int'),
+      riserva: pf('val'), transfers, dep, pending: dep - transfers };
   }
 
   _depreciation(acc, asOf, realPostings) {
@@ -368,12 +470,13 @@ export class Ledger {
     const passivo = groupRows('liability');
     const totAttivo = attivo.reduce((s, g) => s + g.total, 0);
     const totPassivo = passivo.reduce((s, g) => s + g.total, 0);
-    const iniziale = -this.accountsAll().filter((a) => a.type === 'equity').reduce((s, a) => s + (bal.get(a.id) || 0), 0);
+    const iniziale = -this.accountsAll().filter((a) => a.type === 'equity' && a.group !== 'riserve').reduce((s, a) => s + (bal.get(a.id) || 0), 0);
+    const riserve = -this.accountsAll().filter((a) => a.group === 'riserve').reduce((s, a) => s + (bal.get(a.id) || 0), 0);
     const yPrev = ymd(new Date(y, 0, 0));
     const precedenti = this.firstDate() <= yPrev ? this.incomeStatement(null, yPrev).risultato : 0;
     const esercizio = this.incomeStatement(yearStart, asOf).risultato;
-    const pn = iniziale + precedenti + esercizio;
-    return { asOf, attivo, passivo, totAttivo, totPassivo, pn: { iniziale, precedenti, esercizio, totale: pn }, quadra: totAttivo - totPassivo - pn };
+    const pn = iniziale + riserve + precedenti + esercizio;
+    return { asOf, attivo, passivo, totAttivo, totPassivo, pn: { iniziale, riserve, precedenti, esercizio, totale: pn }, quadra: totAttivo - totPassivo - pn };
   }
 
   // ---- Rendiconto finanziario (metodo diretto) ----
@@ -431,6 +534,7 @@ export class Ledger {
       if (!a || !['income', 'expense'].includes(a.type)) continue;
       // Importo con segno "economico": entrate positive, costi positivi nel proprio bucket.
       const inc = a.type === 'income' ? -p.amt : p.amt;
+      if (p.kind === 'portfolio') nonMon += p.amt; // dividendi e plusvalenze restano sul conto del broker
       let k = riclOf(a);
       if (k === 'AMM') {
         const asset = this.account(p.of) || { name: '?', id: p.of };
@@ -526,7 +630,7 @@ export class Ledger {
     const dayBefore = ymd(new Date(parseYmd(from).getTime() - 86400000));
     const s0 = this.firstDate() <= dayBefore ? this.balanceSheetRicl(dayBefore) : null;
     // Valori di inizio periodo: chiusura precedente, oppure la situazione di apertura.
-    const pnStart = s0 ? s0.pn.totale : s.pn.iniziale + s.pn.precedenti;
+    const pnStart = s0 ? s0.pn.totale : s.pn.iniziale + s.pn.riserve + s.pn.precedenti;
     const avg = (a, b) => Math.round((a + b) / 2);
     const pnAvg = avg(pnStart, s.pn.totale);
     const attStart = s0 ? s0.totAttivo : s.totAttivo;

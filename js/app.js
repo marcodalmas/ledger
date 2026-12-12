@@ -7,6 +7,7 @@ import {
 import { parseText, parseReceipt, toNumber } from './parse.js';
 import { Store } from './store.js';
 import { Sync } from './sync.js';
+import { loadPortfolioFeed, clearPortfolioCache } from './portfolio.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
 import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey, classify, merchantKey, detectBankTable, parseUniCreditBank, parseUniCreditCard, genericBaseKey, classifyBank } from './importer.js';
 import { readXlsx } from './xlsx.js';
@@ -164,6 +165,7 @@ async function runSync(manual = false) {
     app.syncStatus = { state: 'ok', msg: 'Sincronizzato' };
     if (r.pulled) { app.state = await app.store.loadState(); app.ledger = new Ledger(app.state); render(); }
     if (manual) toast(`Sincronizzato: ${r.pulled} ricevuti, ${r.pushed} inviati`);
+    refreshPortfolio({ remote: true });
   } catch (e) {
     app.syncStatus = { state: 'err', msg: e.message };
     if (e.code === 'rekeyed') { app.syncing = false; renderRekey(e.rmeta, app.store.key); return; }
@@ -239,6 +241,7 @@ async function boot() {
     else if (applyTheme() || app.store.key) {
       if (app.hiddenAt && Date.now() - app.hiddenAt > 15 * 60000) { lockApp(); return; }
       scheduleSync(300);
+      if (!app.sync.configured || !app.sync.loggedIn) refreshPortfolio({ remote: false });
     }
   });
   setInterval(() => { if (app.store.key && !document.hidden) { scheduleSync(0); renderStatus(); } }, 5 * 60000);
@@ -430,13 +433,84 @@ async function enter() {
   app.ledger = new Ledger(app.state);
   app.asOf = null;
   app.schema = app.state.cfg.schema || 'ricl';
+  await refreshPortfolio({ remote: false, silent: true });
   renderMain();
   scheduleSync(500);
 }
 
+// ---------------- Collegamento con The Portfolio ----------------
+function pfSection() {
+  const f = app.pf, cfg = app.state.cfg;
+  const invAccs = app.ledger.accountsAll().filter((a) => a.group === 'investimenti' && !a.virtual && !a.archived);
+  const head = '<section class="card" id="pfsec"><h2>The Portfolio</h2>';
+  if (!f) return `${head}<p class="small muted">Dividendi, vendite, costi del broker e valore di mercato dei titoli possono arrivare da soli da The Portfolio. Non ho ancora trovato suoi dati: apri The Portfolio (versione 1.8.0 o successiva) e aggiorna i prezzi; poi torna qui.</p>
+    <div class="actions"><button class="btn" data-pf-refresh>Cerca di nuovo</button></div></section>`;
+  const on = cfg.pfLink !== false;
+  const st = on && Ledger.feed ? app.ledger.portfolioStatus(today()) : null;
+  const n = (c) => eur(c);
+  return `${head}
+    <label class="check"><input type="checkbox" id="pfon" ${on ? 'checked' : ''}> Usa i dati di The Portfolio nel bilancio</label>
+    <label>Conto dei titoli<select id="pfacc">${invAccs.map((a) => `<option value="${a.id}" ${(cfg.pfAccount || 'azioni') === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    ${f.error ? `<p class="small warn-text">${esc(f.error)}</p>` : ''}
+    ${st ? `<table class="mini"><tbody>
+      <tr><td>Dividendi lordi</td><td class="num">${n(st.div)}</td></tr>
+      ${st.rit ? `<tr><td>Ritenute estere</td><td class="num">${n(-st.rit)}</td></tr>` : ''}
+      ${st.sale ? `<tr><td>Plus/minusvalenze realizzate</td><td class="num">${n(st.sale)}</td></tr>` : ''}
+      ${st.fee ? `<tr><td>Costi del broker</td><td class="num">${n(-st.fee)}</td></tr>` : ''}
+      ${st.int ? `<tr><td>Interessi</td><td class="num">${n(st.int)}</td></tr>` : ''}
+      <tr><td>Riserva di valutazione</td><td class="num">${st.val ? n(st.riserva) : '—'}</td></tr>
+      <tr class="strong"><td>Valore del conto ${esc(app.ledger.account(Ledger.feed.acc).name)}</td><td class="num">${n(st.book)}</td></tr>
+    </tbody></table>
+    <p class="small muted">Dal ${fdate(st.open)} (saldi di apertura) a oggi. ${st.val ? `Valore di mercato al ${fdate(st.val.d)}: titoli ${eur(Math.round(st.val.sec * 100))} e liquidità sul conto ${eur(Math.round(st.val.cash * 100))}.` : 'Nessuna valutazione di mercato ancora: apri The Portfolio con i prezzi aggiornati.'}</p>
+    ${st.pending > 50 ? `<p class="small warn-text">Versamenti su DEGIRO non ancora importati dall'estratto conto della banca: ${n(st.pending)}. Il patrimonio è giusto; il conto dei titoli si allinea quando importi la banca.</p>` : ''}`
+    : on ? '<p class="small muted">Inserisci prima i saldi di apertura: i dati di The Portfolio entrano dalla loro data.</p>' : ''}
+    <p class="small muted">I dividendi, le plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), i costi del broker e le ritenute vanno nel conto economico; la differenza tra valore di mercato e valore contabile va nella riserva di valutazione del patrimonio netto, così l'EAT non oscilla con la borsa. I versamenti restano quelli importati dalla banca. Non registrare a mano dividendi o valutazioni dei titoli, per non contarli due volte.</p>
+    <div class="actions"><span class="small muted grow">${app.pfChecked ? 'Letti ' + ago(app.pfChecked) + (f.sources.length ? ' · ' + f.sources.join(' e ') : '') : ''}</span><button class="btn" data-pf-refresh>Aggiorna ora</button></div>
+  </section>`;
+}
+function bindPfSection(v) {
+  const sec = $('#pfsec', v);
+  if (!sec) return;
+  const rerender = () => { applyPortfolio(); const y = window.scrollY; render(); window.scrollTo(0, y); };
+  $('[data-pf-refresh]', sec).onclick = async (e) => {
+    e.target.textContent = 'Leggo…'; e.target.disabled = true;
+    await refreshPortfolio({ remote: true, silent: true });
+    rerender(); toast(app.pf ? 'Dati di The Portfolio aggiornati' : 'Nessun dato di The Portfolio trovato');
+  };
+  const on = $('#pfon', sec); if (on) on.onchange = async () => { await persistCfg({ pfLink: on.checked }); rerender(); };
+  const acc = $('#pfacc', sec); if (acc) acc.onchange = async () => { await persistCfg({ pfAccount: acc.value }); rerender(); };
+}
+
+// I dati arrivano dall'archivio locale di The Portfolio (stesso dispositivo) e dal database; vedi portfolio.js.
+function pfAccount() {
+  const id = app.state.cfg.pfAccount || 'azioni';
+  const a = app.state.accounts.get(id);
+  return a && !a.deleted ? id : null;
+}
+function applyPortfolio() {
+  const f = app.pf;
+  const on = app.state.cfg.pfLink !== false;
+  const next = f && on && pfAccount() ? { acc: pfAccount(), events: f.events, vals: f.vals } : null;
+  const sig = next ? JSON.stringify([next.acc, next.events.length, next.vals.length, f.at, next.vals.length ? next.vals[next.vals.length - 1] : 0]) : '';
+  const changedFeed = sig !== app.pfSig;
+  Ledger.feed = next; app.pfSig = sig;
+  if (changedFeed && app.ledger) app.ledger.invalidate();
+  return changedFeed;
+}
+async function refreshPortfolio({ remote = true, silent = false } = {}) {
+  if (!app.store.key || app.pfLoading) return;
+  app.pfLoading = true;
+  try {
+    app.pf = await loadPortfolioFeed(app.store, app.sync, { remote });
+    app.pfChecked = Date.now();
+  } catch (e) { app.pf = app.pf || null; }
+  finally { app.pfLoading = false; }
+  if (applyPortfolio() && !silent && app.ledger && $('#view')) render();
+}
+
 function lockApp() {
   app.store.lock();
-  app.state = null; app.ledger = null;
+  app.state = null; app.ledger = null; app.pf = null; app.pfSig = ''; Ledger.feed = null;
   renderLock();
 }
 
@@ -1099,6 +1173,7 @@ function repSPRicl(el, p, pp) {
     <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Patrimonio netto e passività</td></tr>
       ${grp('Patrimonio netto', s.pn.totale, o && o.pn.totale)}
       ${pnRow('Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
+      ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('Riserva di valutazione titoli', s.pn.riserve, o && o.pn.riserve) : ''}
       ${pnRow('Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
       ${pnRow("Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
       ${s.totBreve || (o && o.totBreve) ? grp('Passività a breve termine', s.totBreve, o && o.totBreve) + plainRows('breve') : ''}
@@ -1142,6 +1217,7 @@ function repSP(el, p, pp) {
     <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Passivo</td></tr>
       <tr class="grp"><td>A) Patrimonio netto</td>${cols(s.pn.totale, o && o.pn.totale, has)}</tr>
       ${pnRow('I) Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
+      ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('III) Riserve di valutazione', s.pn.riserve, o && o.pn.riserve) : ''}
       ${pnRow('VIII) Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
       ${pnRow("IX) Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
       ${s.totPassivo || (o && o.totPassivo) ? `<tr class="grp"><td>D) Debiti</td>${cols(s.totPassivo, o && o.totPassivo, has)}</tr>${debParts.map((x) => x.html).join('')}` : ''}
@@ -1509,6 +1585,8 @@ function viewAltro(v) {
     </form>
   </section>
 
+  ${pfSection()}
+
   <section class="card"><h2>Importazione movimenti</h2>
     <p class="small muted">Scegli la fonte (carta o conto) e carica il file scaricato dalla banca. I movimenti vengono letti su questo dispositivo, classificati e registrati solo dopo la tua revisione.${(app.state.cfg.rules || []).length ? ` Regole imparate: ${(app.state.cfg.rules || []).length}.` : ''}</p>
     <div class="actions wrap"><button class="btn primary" data-import>Importa movimenti</button>${(app.state.cfg.rules || []).length ? '<button class="btn" data-rules>Regole imparate</button>' : ''}</div>
@@ -1591,6 +1669,9 @@ function viewAltro(v) {
     app.schema = e.target.schema.value;
     toast('Preferenze salvate');
   };
+
+  // The Portfolio
+  bindPfSection(v);
 
   // Backup
   $('[data-backup]', v).onclick = exportBackup;

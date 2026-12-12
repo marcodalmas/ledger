@@ -332,3 +332,10 @@ table.rep.how-tab td { padding: 6px 4px; }
 .bk-acts { display: flex; gap: .4rem; flex: none; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 @media (max-width: 420px) { #bkrem { flex-wrap: wrap; } #bkrem .bk-acts { width: 100%; justify-content: flex-end; } }
+
+/* The Portfolio in Altro */
+table.mini { width: 100%; border-collapse: collapse; margin: .4rem 0 .2rem; font-size: .9rem; }
+table.mini td { padding: 7px 2px; border-bottom: 1px solid var(--line); }
+table.mini td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.mini tr.strong td { font-weight: 700; border-bottom: 0; }
+.warn-text { color: var(--warn); }
