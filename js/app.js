@@ -12,7 +12,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -155,9 +155,10 @@ function scheduleSync(delay = 2500) {
   syncTimer = setTimeout(runSync, delay);
 }
 async function runSync(manual = false) {
-  if (!app.sync.configured || !app.sync.loggedIn || !app.store.key) return;
+  if (!app.sync.configured || !app.sync.loggedIn || !app.store.key || app.rekeying || app.syncing) return;
   app.syncStatus = { state: 'busy', msg: 'Sincronizzazione…' };
   renderStatus();
+  app.syncing = true;
   try {
     const r = await app.sync.run(app.store);
     app.syncStatus = { state: 'ok', msg: 'Sincronizzato' };
@@ -165,8 +166,9 @@ async function runSync(manual = false) {
     if (manual) toast(`Sincronizzato: ${r.pulled} ricevuti, ${r.pushed} inviati`);
   } catch (e) {
     app.syncStatus = { state: 'err', msg: e.message };
+    if (e.code === 'rekeyed') { app.syncing = false; renderRekey(e.rmeta, app.store.key); return; }
     if (manual) toast(e.message, 'err');
-  }
+  } finally { app.syncing = false; }
   renderStatus();
 }
 
@@ -320,12 +322,106 @@ function renderLock() {
   $('#unlock-form').onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('button[type=submit]', e.target); btn.disabled = true; btn.textContent = 'Apertura…';
-    try { await app.store.unlock($('#pw').value); await enter(); }
-    catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sblocca'; }
+    const pw = $('#pw').value;
+    try { await app.store.unlock(pw); await enter(); }
+    catch (err) {
+      // Password nuova scelta su un altro dispositivo? Allora questo dispositivo va aggiornato.
+      try {
+        if (app.sync.loggedIn) {
+          const lm = await app.store.getMeta(), rm = await app.sync.remoteMeta();
+          if (rm && lm && rm.salt !== lm.salt && (rm.prev || []).includes(lm.salt)) { await app.store.keyFor(rm, pw); renderRekey(rm, null, pw); return; }
+        }
+      } catch {}
+      toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sblocca';
+    }
   };
   $('#forgot').onclick = async () => {
     const ok = await confirmBox('Password dimenticata', 'Senza password i dati non si possono decifrare: è il prezzo della riservatezza. Puoi cancellare l\'archivio da questo dispositivo e ripartire da zero o da un backup di cui conosci la password. Vuoi cancellare i dati da questo dispositivo?', 'Cancella da questo dispositivo', true);
     if (ok) { await app.store.wipe(); renderSetup(); }
+  };
+}
+
+// ---------------- Cambio password ----------------
+// La password è stata cambiata su un altro dispositivo: chiede la nuova e aggiorna la copia locale.
+function renderRekey(rmeta, oldKey, typed = '') {
+  shell(`<div class="setup lock">
+    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1></div>
+    <form class="card" id="rekey-form">
+      <p>La password dell'archivio è stata cambiata su un altro dispositivo. Inserisci la nuova password per aggiornare anche questo.</p>
+      <label>Nuova password<input type="password" id="np" autocomplete="current-password" value="${esc(typed)}"></label>
+      ${oldKey ? '' : `<label>Password di prima<input type="password" id="op" autocomplete="off"></label>
+      <p class="muted small">Serve per conservare le modifiche fatte qui e non ancora sincronizzate. Se non la ricordi lascia vuoto: i dati verranno riscaricati dal database.</p>`}
+      <button class="btn primary full" type="submit">Aggiorna</button>
+    </form></div>`);
+  $('#rekey-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      let k = oldKey;
+      if (!k) {
+        const op = $('#op').value;
+        if (op) { try { k = await app.store.keyFor(await app.store.getMeta(), op); } catch { throw new Error('La password di prima non è corretta.'); } }
+        else {
+          const n = (await app.store.counts()).dirty;
+          if (n && !(await confirmBox('Modifiche non sincronizzate', `${n} modifiche fatte su questo dispositivo non sono ancora sincronizzate e andranno perse. Continuare?`, 'Continua', true))) return;
+        }
+      }
+      try { await app.store.adoptRekey(rmeta, $('#np').value, k); } catch { throw new Error('La nuova password non è corretta.'); }
+      app.sync.resetCursor();
+      await enter();
+      toast('Archivio aggiornato con la nuova password');
+    } catch (err) { toast(err.message, 'err'); }
+  };
+}
+
+function askPassword(title, text) {
+  return new Promise((res) => {
+    const m = modal(title, `<p>${text}</p><form class="form" data-f><label>Password<input type="password" data-pw autocomplete="off"></label>
+      <div class="actions"><button type="button" class="btn" data-no>Annulla</button><button class="btn primary" type="submit">OK</button></div></form>`);
+    $('[data-pw]', m.el).focus();
+    $('[data-f]', m.el).onsubmit = (e) => { e.preventDefault(); const v = $('[data-pw]', m.el).value; m.close(); res(v || null); };
+    $('[data-no]', m.el).onclick = () => { m.close(); res(null); };
+  });
+}
+
+function changePassword() {
+  const m = modal('Cambia password', `<p class="small muted">La password cifra tutto l'archivio: qui, sugli altri dispositivi e nel database. Dopo il cambio, gli altri dispositivi chiedono la nuova password alla prima sincronizzazione. I backup salvati finora restano apribili con la password attuale.</p>
+    <p class="small muted"><b>The Portfolio usa la stessa password.</b> Dopo il cambio aprilo: in Altro, «Password dell'archivio» ti proporrà di allinearlo alla nuova password di The Ledger.</p>
+    <form class="form" data-f>
+      <label>Password attuale<input type="password" name="a" autocomplete="current-password"></label>
+      <label>Nuova password (almeno 8 caratteri)<input type="password" name="b" autocomplete="new-password"></label>
+      <label>Ripeti la nuova password<input type="password" name="c" autocomplete="new-password"></label>
+      <p class="small muted">Conviene salvare prima un backup. Se dimentichi la nuova password i dati non si possono recuperare.</p>
+      <p class="small" data-err style="color:var(--neg,#c0392b)" hidden></p>
+      <div class="actions"><button type="button" class="btn" data-no>Annulla</button><button class="btn primary" type="submit" data-go>Cambia password</button></div>
+    </form>`);
+  const f = $('[data-f]', m.el), er = $('[data-err]', m.el), go = $('[data-go]', m.el);
+  const fail = (t) => { er.hidden = false; er.textContent = t; };
+  $('[data-no]', m.el).onclick = m.close;
+  f.onsubmit = async (e) => {
+    e.preventDefault(); er.hidden = true;
+    const a = f.a.value, b = f.b.value, c = f.c.value;
+    if (!a) return fail('Inserisci la password attuale.');
+    if (b.length < 8) return fail('La nuova password deve avere almeno 8 caratteri.');
+    if (b !== c) return fail('Le due nuove password non coincidono.');
+    if (a === b) return fail('La nuova password è uguale a quella attuale.');
+    clearTimeout(syncTimer); app.rekeying = true;
+    while (app.syncing) await new Promise((r) => setTimeout(r, 200));
+    go.disabled = true; go.textContent = 'Cambio in corso…';
+    try {
+      const online = app.sync.configured && app.sync.loggedIn;
+      if (online) { try { await app.sync.run(app.store); } catch (ex) { throw new Error('Prima del cambio devo allineare il database, ma non ci riesco: ' + ex.message + ' Riprova quando sei connesso.'); } }
+      const p = await app.store.prepareRekey(a, b);
+      if (online) { try { await app.sync.pushRekey(p.records, p.meta); } catch (ex) { throw new Error('Cambio non riuscito, la password resta quella di prima. ' + ex.message); } }
+      await app.store.commitRekey(p, !online);
+      localStorage.removeItem(LS_BACKUP);
+      app.state = await app.store.loadState(); app.ledger = new Ledger(app.state);
+      app.rekeying = false;
+      await persistCfg({ lastBackup: 0 });
+      m.close(); render();
+      await confirmBox('Password cambiata', (online ? 'Sugli altri dispositivi ti verrà chiesta la nuova password alla prossima apertura. ' : '') + 'Salva subito un nuovo backup: quelli fatti finora si aprono con la password di prima. Poi apri The Portfolio per allineare anche la sua password.', 'Ho capito');
+    } catch (ex) {
+      fail(ex.message && ex.message.startsWith('Password errata') ? 'La password attuale non è corretta.' : ex.message);
+    } finally { app.rekeying = false; go.disabled = false; go.textContent = 'Cambia password'; scheduleSync(800); }
   };
 }
 
@@ -1429,7 +1525,7 @@ function viewAltro(v) {
 
   <section class="card"><h2>Sicurezza</h2>
     <p class="small muted">Archivio cifrato con AES-256-GCM, chiave derivata dalla password (PBKDF2, 310.000 iterazioni). L'app si blocca dopo 15 minuti in background.</p>
-    <div class="actions wrap"><button class="btn" data-lock>Blocca ora</button><button class="btn danger" data-wipe>Cancella dati da questo dispositivo</button></div>
+    <div class="actions wrap"><button class="btn" data-chpw>Cambia password</button><button class="btn" data-lock>Blocca ora</button><button class="btn danger" data-wipe>Cancella dati da questo dispositivo</button></div>
   </section>
 
   <section class="card"><h2>Ripartire da zero</h2>
@@ -1504,7 +1600,14 @@ function viewAltro(v) {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      const n = await app.store.importBackup(data);
+      let n;
+      try { n = await app.store.importBackup(data); }
+      catch (ex) {
+        if (ex.code !== 'oldpw') throw ex;
+        const pw = await askPassword('Backup con la password di prima', 'Questo backup è stato salvato con una password precedente dell’archivio. Inseriscila per ripristinarlo.');
+        if (!pw) return;
+        n = await app.store.importBackup(data, pw);
+      }
       app.state = await app.store.loadState(); app.ledger = new Ledger(app.state);
       toast(`Ripristinati ${n} elementi`); scheduleSync(); render();
     } catch (err) { toast(err.message, 'err'); }
@@ -1515,6 +1618,7 @@ function viewAltro(v) {
     download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `bilancio-dati-${today()}.json`);
   };
   $('[data-lock]', v).onclick = lockApp;
+  $('[data-chpw]', v).onclick = changePassword;
   $('[data-reset]', v).onclick = resetEntries;
   $('[data-import]', v).onclick = importWizard;
   if ($('[data-rules]', v)) $('[data-rules]', v).onclick = rulesEditor;

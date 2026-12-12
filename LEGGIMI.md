@@ -33,6 +33,8 @@ Nel codice non ci sono dati né chiavi: anche se il repository è pubblico, ness
 
 Al primo avvio crei l'**archivio** con una password. Salvala nel Portachiavi iCloud o nel tuo gestore password: **senza password i dati non si recuperano**, da nessuna parte.
 
+Per cambiarla: **Altro → Sicurezza → Cambia password**. Tutto l'archivio viene ricifrato e caricato sul database in un'unica operazione; gli altri dispositivi chiedono la nuova password alla prima sincronizzazione. I backup salvati prima del cambio si ripristinano con la password di allora. The Portfolio usa la stessa password: dopo il cambio aprilo e allinealo (Altro → Password dell'archivio).
+
 ## 3. Database per iPhone + Mac (Supabase, gratis)
 
 1. Crea un account su supabase.com → «New project». Regione: **Central EU (Frankfurt)**. Annota la password del database (non serve all'app).

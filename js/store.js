@@ -112,6 +112,64 @@ export class Store {
 
   lock() { this.key = null; }
 
+  // Verifica una password rispetto a dei parametri (locali, remoti o di un backup) e restituisce la chiave.
+  async keyFor(meta, password) { return keyFromMeta(meta, password); }
+
+  // ---- Cambio password ----
+  // Ricifra tutti i record con una chiave nuova (newMeta/newKey già pronti, oppure creati qui dalla nuova password).
+  // Non salva nulla: restituisce i record pronti e i nuovi parametri. In meta.prev restano i «sali» delle
+  // password precedenti, così gli altri dispositivi e i vecchi backup vengono riconosciuti come lo stesso archivio.
+  async prepareRekey(oldPassword, newPassword, given) {
+    const meta = this.meta || (await this.getMeta());
+    const oldKey = await keyFromMeta(meta, oldPassword);
+    let nm, nk;
+    if (given) { nm = given.meta; nk = given.key; }
+    else {
+      ({ meta: nm, key: nk } = await makeMeta(newPassword));
+      nm.prev = [...(meta.prev || []), meta.salt];
+      nm.changed = Date.now();
+    }
+    const records = [];
+    for (const r of await this.rawAll()) {
+      let obj;
+      try { obj = await decryptJSON(oldKey, r.iv, r.ct); } catch { continue; }
+      const { iv, ct } = await encryptJSON(nk, obj);
+      records.push({ ...r, iv, ct });
+    }
+    return { meta: nm, key: nk, records };
+  }
+
+  // Sostituisce in un'unica transazione i record locali e i parametri della chiave.
+  async commitRekey(p, markDirty) {
+    await new Promise((res, rej) => {
+      const t = this.db.transaction(['records', 'kv'], 'readwrite');
+      const rs = t.objectStore('records');
+      rs.clear();
+      for (const r of p.records) rs.put({ ...r, dirty: markDirty ? 1 : (r.dirty || 0) });
+      t.objectStore('kv').put(p.meta, 'meta');
+      t.oncomplete = () => res();
+      t.onerror = () => rej(t.error);
+    });
+    this.key = p.key; this.meta = p.meta;
+  }
+
+  // La password è stata cambiata su un altro dispositivo: ricifra la copia locale con la chiave nuova.
+  // Senza la vecchia chiave la copia locale si svuota e i dati si riscaricano dal database.
+  async adoptRekey(rmeta, newPassword, oldKey) {
+    const nk = await keyFromMeta(rmeta, newPassword);
+    const records = [];
+    if (oldKey) {
+      for (const r of await this.rawAll()) {
+        try {
+          const obj = await decryptJSON(oldKey, r.iv, r.ct);
+          const { iv, ct } = await encryptJSON(nk, obj);
+          records.push({ ...r, iv, ct });
+        } catch { /* illeggibile: lo salto */ }
+      }
+    }
+    await this.commitRekey({ meta: rmeta, key: nk, records }, true);
+  }
+
   async rawAll() { return tx(this.db, 'records', 'readonly', (s) => req(s.getAll())); }
   async rawGet(id) { return tx(this.db, 'records', 'readonly', (s) => req(s.get(id))); }
   async rawPut(rec) { return tx(this.db, 'records', 'readwrite', (s) => s.put(rec)); }
@@ -163,7 +221,21 @@ export class Store {
   async importBackup(data, password) {
     if (!data || data.app !== 'bilancio-personale' || !data.meta) throw new Error('File non valido');
     const local = await this.getMeta();
-    if (local && local.salt !== data.meta.salt) throw new Error('Questo backup appartiene a un archivio diverso da quello aperto.');
+    if (local && local.salt !== data.meta.salt) {
+      if (!(local.prev || []).includes(data.meta.salt)) throw new Error('Questo backup appartiene a un archivio diverso da quello aperto.');
+      // Backup salvato prima di un cambio password: si apre con la password di allora e si ricifra con quella attuale.
+      if (!password || !this.key) { const e = new Error('Questo backup è stato salvato con una password precedente dell’archivio.'); e.code = 'oldpw'; throw e; }
+      const oldKey = await keyFromMeta(data.meta, password);
+      const existing = new Map((await this.rawAll()).map((r) => [r.id, r]));
+      const toPut = [];
+      for (const r of data.records) {
+        const cur = existing.get(r.id);
+        if (cur && !(r.updated > cur.updated)) continue;
+        try { const obj = await decryptJSON(oldKey, r.iv, r.ct); const x = await encryptJSON(this.key, obj); toPut.push({ ...r, iv: x.iv, ct: x.ct, dirty: 1 }); } catch {}
+      }
+      await this.rawPutMany(toPut);
+      return toPut.length;
+    }
     if (!local) await this.adoptMeta(data.meta, password);
     else if (!this.key) await this.unlock(password);
     const existing = new Map((await this.rawAll()).map((r) => [r.id, r]));

@@ -98,12 +98,33 @@ export class Sync {
     });
   }
 
+  // Cambio password: carica tutti i record ricifrati e i nuovi parametri in un'unica richiesta.
+  // Il database la esegue come un'unica operazione: o passa tutto o non cambia nulla.
+  async pushRekey(records, meta) {
+    const uid = this.cfg.session.user_id;
+    const rows = records.map((r) => ({ user_id: uid, id: r.id, updated: r.updated, deleted: r.deleted, iv: r.iv, ct: r.ct }));
+    rows.push({ user_id: uid, id: '__meta', updated: Date.now(), deleted: false, iv: '', ct: JSON.stringify(meta) });
+    await this._rest(`records?on_conflict=user_id,id`, {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(rows),
+    });
+  }
+
+  resetCursor() { delete this.cfg.lastTs; delete this.cfg.lastId; this.save(); }
+
   // Scarica le modifiche remote, poi carica quelle locali. Vince la versione più recente.
   async run(store) {
     const meta = await store.getMeta();
     const rmeta = await this.remoteMeta();
     if (!rmeta) await this.pushMeta(meta);
-    else if (rmeta.salt !== meta.salt) throw new Error('Il database contiene un archivio diverso da quello di questo dispositivo.');
+    else if (rmeta.salt !== meta.salt) {
+      if ((rmeta.prev || []).includes(meta.salt)) {
+        const e = new Error('La password dell’archivio è stata cambiata su un altro dispositivo.');
+        e.code = 'rekeyed'; e.rmeta = rmeta; throw e;
+      }
+      throw new Error('Il database contiene un archivio diverso da quello di questo dispositivo.');
+    }
 
     let pulled = 0, pushed = 0;
     let lastTs = this.cfg.lastTs || '1970-01-01T00:00:00Z';
