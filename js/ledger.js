@@ -333,6 +333,31 @@ export class Ledger {
     return res;
   }
 
+  // ---- Liquidità investibile ----
+  // Conto corrente e contanti, meno i debiti delle carte ancora da addebitare, più la liquidità già sul conto
+  // del broker (da The Portfolio), meno la scorta di sicurezza decisa dall'utente. Importi in centesimi.
+  isCardAccount(a) {
+    if (!a || a.group !== 'debiti_breve') return false;
+    const src = (this.state.cfg.sources || []).find((x) => x.account === a.id);
+    if (src) return src.format === 'amex' || src.format === 'uc-card';
+    return a.id === 'carta' || /carta|card|amex|american express|flexia|visa|mastercard/i.test(a.name || '');
+  }
+  investibleCash(asOf, scortaEuro) {
+    const liqAcc = this.accountsAll().filter((a) => a.group === 'liquidita' && !a.virtual);
+    const liquidita = liqAcc.reduce((t, a) => t + this.balanceOf(a.id, asOf), 0);
+    const carte = this.accountsAll().filter((a) => this.isCardAccount(a)).reduce((t, a) => t + Math.max(0, -this.balanceOf(a.id, asOf)), 0);
+    let broker = 0, pending = 0, brokerDate = null;
+    const st = Ledger.feed ? this.portfolioStatus(asOf) : null;
+    if (st && st.val) {
+      broker = toCents(st.val.cash); brokerDate = st.val.d;
+      // Un versamento già arrivato al broker ma non ancora importato dalla banca è ancora nel conto corrente: non contarlo due volte.
+      pending = Math.max(0, st.pending);
+    }
+    const scorta = toCents(scortaEuro || 0);
+    const investibile = liquidita - carte + broker - pending - scorta;
+    return { asOf, liquidita, carte, broker, brokerDate, pending, scorta, investibile };
+  }
+
   openingDate() {
     const ap = this.entriesSorted().find((e) => e.source === 'apertura');
     return ap ? ap.date : null;
@@ -682,6 +707,18 @@ export class Ledger {
         formula: '(Gestione degli investimenti + Rettifiche di valore) annualizzate ÷ Valore di titoli e beni a reddito', parts: [E('Gestione degli investimenti', r.patr.total), E('Rettifiche di valore', r.rett.total), E('Totale annualizzato', ann(r.patr.total + r.rett.total)), E('Titoli e beni a reddito a fine periodo', investiti)],
         meaning: 'Quanto rendono, al netto dei loro costi, i soldi messi in titoli e immobili affittati. Confrontalo con l\'EVA e con il costo del capitale proprio.', note: A },
       // Cassa e debito
+      ...(() => {
+        const ic = this.investibleCash(to, opts.scorta);
+        const parts = [E('Conto corrente e contanti', ic.liquidita), E('− Carte di credito da addebitare', -ic.carte)];
+        if (ic.broker || ic.pending) parts.push(E(`+ Liquidità sul conto del broker${ic.brokerDate ? ' al ' + ic.brokerDate.split('-').reverse().join('/') : ''}`, ic.broker));
+        if (ic.pending) parts.push(E('− Versamenti al broker non ancora importati dalla banca', -ic.pending));
+        parts.push(E('− Scorta di sicurezza', -ic.scorta), E('= Liquidità disponibile per investimenti', ic.investibile));
+        return [{ area: 'Cassa e debito', key: 'investibile', label: 'Liquidità disponibile per investimenti finanziari', value: ic.investibile / 100, fmt: 'eur',
+          formula: 'Conto corrente e contanti − Carte di credito da addebitare + Liquidità sul conto del broker − Scorta di sicurezza', parts,
+          meaning: ic.scorta ? 'Quanto puoi investire senza scendere sotto la scorta di sicurezza che hai deciso. Se è negativa, tra parentesi, sei già sotto la scorta.'
+            : 'Quanto puoi investire senza scendere sotto la scorta di sicurezza. Non hai ancora indicato la scorta: impostala in Altro → Preferenze.',
+          good: (v) => v > 0, warn: (v) => v < 0, note: ic.scorta ? '' : 'Scorta di sicurezza non impostata.' }];
+      })(),
       { area: 'Cassa e debito', key: 'fcff', label: 'Free Cash Flow to the Firm', value: fcff / 100, fmt: 'eur',
         formula: 'Flusso della gestione corrente + Flusso degli investimenti + Interessi pagati', parts: [E('A. Flusso della gestione corrente', cf.op.total), E('B. Flusso degli investimenti', cf.inv.total), E('+ Interessi pagati', interestPaid), E('= FCFF del periodo', fcff)],
         meaning: 'La cassa generata nel periodo, dopo spese e investimenti e prima di pagare i debiti. È preso dal rendiconto finanziario.', good: (v) => v > 0, warn: (v) => v < 0 },

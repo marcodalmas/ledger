@@ -5,7 +5,7 @@ import {
   CEE, CEE_INCOME, CEE_EXPENSE, SP_SCHEMA, ceeOf, areaOf, isCurrentAsset,
 } from './ledger.js';
 import { parseText, parseReceipt, toNumber } from './parse.js';
-import { Store } from './store.js';
+import { Store, decryptJSON } from './store.js';
 import { Sync } from './sync.js';
 import { loadPortfolioFeed, clearPortfolioCache } from './portfolio.js';
 import { PROVIDERS, loadAIConfig, saveAIConfig, aiReady, aiParse, shrinkImage, localOCR } from './ai.js';
@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -547,6 +547,31 @@ function render() {
   ({ registra: viewRegistra, movimenti: viewMovimenti, bilancio: viewBilancio, indici: viewIndici, conti: viewConti, altro: viewAltro })[app.tab](v);
   showBackupReminder(v);
   renderStatus();
+  publishLiquiditySoon();
+}
+
+// Pubblica per The Portfolio la liquidità disponibile per investimenti (record «pub:liquidita», cifrato e sincronizzato).
+// The Portfolio la mostra sommando la propria liquidità sul broker, sempre aggiornata.
+let pubTimer;
+function publishLiquiditySoon() {
+  clearTimeout(pubTimer);
+  pubTimer = setTimeout(async () => {
+    try {
+      if (!app.ledger || !app.store.key) return;
+      const ic = app.ledger.investibleCash(today(), app.state.cfg.safetyCash || 0);
+      const rec = { v: 1, d: ic.asOf, liquidita: ic.liquidita, carte: ic.carte, pending: ic.pending, scorta: ic.scorta };
+      const sig = JSON.stringify(rec);
+      if (sig === app.pubSig) return;
+      if (app.pubSig === undefined) {
+        const raw = await app.store.rawGet('pub:liquidita');
+        const old = raw && !raw.deleted ? await decryptJSON(app.store.key, raw.iv, raw.ct).catch(() => null) : null;
+        if (old && JSON.stringify({ v: old.v, d: old.d, liquidita: old.liquidita, carte: old.carte, pending: old.pending, scorta: old.scorta }) === sig) { app.pubSig = sig; return; }
+      }
+      await app.store.put('pub:liquidita', { ...rec, at: Date.now() });
+      app.pubSig = sig;
+      scheduleSync(3000);
+    } catch {}
+  }, 1500);
 }
 function showBackupReminder(v) {
   $('#bkrem')?.remove();
@@ -1030,11 +1055,18 @@ function viewBilancio(v) {
   const { p, pp, html, bind } = periodControls(v, () => viewBilancio(v));
   if (app.report === 'ind') app.report = 'ce';
   const R = [['ce', 'Conto economico'], ['sp', 'Stato patrimoniale'], ['rf', 'Rendiconto'], ['mesi', 'Mesi']];
+  const scorta = app.state.cfg.safetyCash || 0;
+  const ic = scorta ? app.ledger.investibleCash(p.to, scorta) : null;
   v.innerHTML = `${html}
+    ${ic ? `<button class="inv-line ${ic.investibile < 0 ? 'neg' : ''}" id="invline"><span>Liquidità disponibile per investimenti finanziari</span><b>${eur(ic.investibile)}</b><span class="info" aria-hidden="true">i</span></button>` : ''}
     <div class="seg wide">${R.map(([k, l]) => `<button data-r="${k}" class="${app.report === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <section id="rep" class="card report"></section>`;
   bind();
   $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) { app.report = b.dataset.r; viewBilancio(v); } };
+  if ($('#invline')) $('#invline').onclick = () => {
+    const r = app.ledger.ratios(p.from, p.to, { ke: (app.state.cfg.ke ?? 12) / 100, scorta }).find((x) => x.key === 'investibile');
+    if (r) howModal(r, null, p, null);
+  };
   const rep = $('#rep');
   const draw = () => ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, pp);
   draw();
@@ -1265,8 +1297,9 @@ function fmtVal(v, fmt) {
 
 function repInd(el, p, pp) {
   const ke = (app.state.cfg.ke ?? 12) / 100;
-  const cur = app.ledger.ratios(p.from, p.to, { ke });
-  const prev = pp ? app.ledger.ratios(pp.from, pp.to, { ke }) : null;
+  const scorta = app.state.cfg.safetyCash || 0;
+  const cur = app.ledger.ratios(p.from, p.to, { ke, scorta });
+  const prev = pp ? app.ledger.ratios(pp.from, pp.to, { ke, scorta }) : null;
   let html = '', area = '';
   cur.forEach((r, i) => {
     if (r.area !== area) { html += `${area ? '</div>' : ''}<h3 class="sec">${esc(r.area)}</h3><div class="ratios">`; area = r.area; }
@@ -1580,6 +1613,8 @@ function viewAltro(v) {
       <label>Pagamento predefinito per le spese<select name="pay">${accountOptions(isPay, cfg.defaultPayment || 'carta')}</select></label>
       <label>Prospetti da mostrare per primi<select name="schema"><option value="ricl" ${(cfg.schema || 'ricl') === 'ricl' ? 'selected' : ''}>Riclassificati (EBITDA, EBIT, attivo corrente…)</option><option value="cee" ${cfg.schema === 'cee' ? 'selected' : ''}>Civilistici (schema del codice civile)</option></select></label>
       <label>Costo del capitale proprio per l'EVA (%)<input name="ke" inputmode="decimal" value="${fmtDec(cfg.ke ?? 12)}"></label>
+      <label>Scorta di sicurezza di liquidità (€)<input name="scorta" inputmode="decimal" placeholder="Es. 30.000" value="${cfg.safetyCash ? inputNum(Math.round(cfg.safetyCash * 100)) : ''}"></label>
+      <p class="small muted">La liquidità oltre questa soglia (conto corrente e contanti, meno le carte da addebitare, più la liquidità sul conto del broker) è la «Liquidità disponibile per investimenti finanziari», in Bilancio, in Indici e in The Portfolio.</p>
       <label>Soglia per chiedere «spesa o bene durevole?» (€)<input name="thr" inputmode="decimal" value="${cfg.durableThreshold ?? 500}"></label>
       <div class="actions"><span class="grow"></span><button class="btn primary" type="submit">Salva</button></div>
     </form>
@@ -1665,7 +1700,7 @@ function viewAltro(v) {
   // Preferenze
   $('#pf').onsubmit = async (e) => {
     e.preventDefault();
-    await persistCfg({ defaultPayment: e.target.pay.value, durableThreshold: parseAmount(e.target.thr.value) || 500, schema: e.target.schema.value, ke: isNaN(parseAmount(e.target.ke.value)) ? 12 : parseAmount(e.target.ke.value) });
+    await persistCfg({ defaultPayment: e.target.pay.value, durableThreshold: parseAmount(e.target.thr.value) || 500, schema: e.target.schema.value, ke: isNaN(parseAmount(e.target.ke.value)) ? 12 : parseAmount(e.target.ke.value), safetyCash: Math.max(0, parseAmount(e.target.scorta.value) || 0) });
     app.schema = e.target.schema.value;
     toast('Preferenze salvate');
   };

@@ -95,6 +95,14 @@ Se usi The Portfolio, il bilancio prende da lì i dati dei titoli, senza inserim
 
 The Ledger legge e basta: i dati arrivano dall'archivio di The Portfolio sullo stesso dispositivo o dal database (tabella `portfolio_records`). Non registrare a mano dividendi o valutazioni del conto titoli, per non contarli due volte.
 
+## Liquidità disponibile per investimenti finanziari
+
+In Altro → Preferenze imposti la **scorta di sicurezza di liquidità** (per esempio 30.000 €), e la cambi tu quando vuoi. In alto in Bilancio, in Indici (Cassa e debito) e in The Portfolio vedi quanto puoi investire oltre la scorta:
+
+conto corrente e contanti − carte di credito da addebitare + liquidità sul conto del broker − versamenti al broker non ancora importati dalla banca − scorta di sicurezza.
+
+Non è un fondo del bilancio (non è un debito): è un indicatore, e non cambia lo stato patrimoniale.
+
 ## Come funziona la contabilità
 
 **Partita doppia.** Ogni movimento è una scrittura con dare e avere, sempre in pareggio. Per questo i tre prospetti tornano sempre tra loro.
