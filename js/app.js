@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -338,9 +338,54 @@ function renderLock() {
       toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sblocca';
     }
   };
-  $('#forgot').onclick = async () => {
-    const ok = await confirmBox('Password dimenticata', 'Senza password i dati non si possono decifrare: è il prezzo della riservatezza. Puoi cancellare l\'archivio da questo dispositivo e ripartire da zero o da un backup di cui conosci la password. Vuoi cancellare i dati da questo dispositivo?', 'Cancella da questo dispositivo', true);
-    if (ok) { await app.store.wipe(); renderSetup(); }
+  $('#forgot').onclick = forgotPassword;
+}
+
+// «Password dimenticata?»: chi ha in mano il telefono sbloccato non deve poter cancellare l'archivio.
+// - Con il database collegato, si cancella solo la copia su questo dispositivo e solo dopo aver dimostrato di essere
+//   il proprietario con email e password dell'utente Supabase; prima si inviano al database le modifiche non ancora inviate.
+//   Le registrazioni restano nel database e si riscaricano con la password dell'archivio.
+// - Senza database i dati esistono solo qui: niente cancellazione da questa schermata (si fa dall'app sbloccata, in Altro).
+function forgotPassword() {
+  const synced = app.sync.configured && app.sync.loggedIn;
+  if (!synced) {
+    modal('Password dimenticata', `<p>Senza la password i dati non si possono decifrare: è il prezzo della riservatezza. Nessuno può recuperarla.</p>
+      <p>Questo archivio non è collegato a un database, quindi le registrazioni esistono solo su questo dispositivo. Per proteggerle, da questa schermata non si possono cancellare.</p>
+      <p>Se hai un backup di cui ricordi la password, potrai ripartire da quello. Per cancellare l'archivio devi prima sbloccare l'app (Altro → Sicurezza).</p>
+      <div class="actions"><button class="btn primary" data-close>Ho capito</button></div>`);
+    return;
+  }
+  const email = (app.sync.cfg.session && app.sync.cfg.session.email) || '';
+  const m = modal('Password dimenticata', `<p>Senza la password dell'archivio i dati non si possono decifrare: nessuno può recuperarla.</p>
+    <p><b>Le tue registrazioni sono al sicuro nel database</b> e questa schermata non le tocca. Puoi solo togliere la copia da questo dispositivo, per poi ricollegarlo all'archivio («Ho già un archivio su un altro dispositivo») se ritrovi la password o la cambi da un altro dispositivo sbloccato.</p>
+    <p class="small muted">Per farlo, conferma di essere il proprietario con l'utente del database (Supabase).</p>
+    <form id="fg" class="stack">
+      <label>Email dell'utente Supabase<input name="email" type="email" autocomplete="username" value="${esc(email)}" required></label>
+      <label>Password dell'utente Supabase<input name="pw" type="password" autocomplete="current-password" required></label>
+      <div class="actions"><button type="button" class="btn" data-close>Annulla</button><button class="btn danger" type="submit">Togli da questo dispositivo</button></div>
+    </form>`);
+  $('#fg', m.el).onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('[type=submit]');
+    btn.disabled = true; btn.textContent = 'Verifico…';
+    try {
+      const j = await app.sync._auth('token?grant_type=password', { email: e.target.email.value.trim(), password: e.target.pw.value });
+      const uid = app.sync.cfg.session && app.sync.cfg.session.user_id;
+      if (!j || !j.access_token || (uid && j.user && j.user.id !== uid)) throw new Error('Questo utente non è il proprietario dell\'archivio.');
+      // Prima invia al database le modifiche fatte qui e non ancora sincronizzate.
+      const c = await app.store.counts();
+      if (c.dirty) {
+        btn.textContent = 'Invio le ultime modifiche…';
+        try { await app.sync.run(app.store); } catch (er) { throw new Error('Non riesco a inviare al database le ultime modifiche fatte qui (' + er.message + '). Riprova quando sei online.'); }
+      }
+      await app.store.wipe();
+      m.close();
+      toast('Copia locale tolta. I dati restano nel database.');
+      renderSetup();
+    } catch (er) {
+      btn.disabled = false; btn.textContent = 'Togli da questo dispositivo';
+      toast(/Invalid login|credentials|400/i.test(er.message) ? 'Email o password dell\'utente Supabase non corrette' : er.message, 'err');
+    }
   };
 }
 
