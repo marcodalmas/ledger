@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '1.9.1';
+const VERSION = '2.0.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -183,9 +183,10 @@ function renderStatus() {
     else if (app.syncStatus.state === 'err') { cls = 'err'; label = 'Sync non riuscita'; }
     else { cls = 'ok'; label = app.sync.cfg.lastSync ? 'Sincronizzato ' + ago(app.sync.cfg.lastSync) : 'Database collegato'; }
   }
-  el.className = 'pill ' + cls;
-  el.textContent = label;
+  el.className = 'sync ' + cls;
+  el.setAttribute('aria-label', label);
   el.title = app.syncStatus.msg || label;
+  if ($('#sync-txt')) $('#sync-txt').textContent = label;
 }
 function ago(ts) {
   const m = Math.round((Date.now() - ts) / 60000);
@@ -224,7 +225,7 @@ function applyTheme() {
   if (root.dataset.theme !== r) root.dataset.theme = r;
   let meta = document.querySelector('meta[name=theme-color]:not([media])');
   if (!meta) { document.querySelectorAll('meta[name=theme-color]').forEach((x) => x.remove()); meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
-  meta.content = r === 'dark' ? '#14171c' : '#f5f3ee';
+  meta.content = r === 'dark' ? '#0f1516' : '#ffffff';
 }
 const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
@@ -252,7 +253,7 @@ function shell(html) { $('#root').innerHTML = html; }
 
 function renderSetup() {
   shell(`<div class="setup">
-    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1><p class="muted">Conto economico, stato patrimoniale e rendiconto finanziario della tua vita, come in azienda.</p></div>
+    <div class="brand"><h1>The Ledger</h1><p class="muted">Conto economico, stato patrimoniale e rendiconto finanziario della tua vita, come in azienda.</p></div>
     <section class="card">
       <h2>Nuovo archivio</h2>
       <p class="muted small">Tutti i dati vengono cifrati con questa password, sul dispositivo. Nessuno può leggerli senza: nemmeno chi gestisce il database. Se la perdi, i dati non si recuperano: salvala nel Portachiavi iCloud o nel tuo gestore password.</p>
@@ -314,7 +315,7 @@ function renderSetup() {
 
 function renderLock() {
   shell(`<div class="setup lock">
-    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1></div>
+    <div class="brand"><h1>The Ledger</h1></div>
     <form class="card" id="unlock-form">
       <label>Password dell'archivio<input type="password" id="pw" autocomplete="current-password" autofocus></label>
       <button class="btn primary full" type="submit">Sblocca</button>
@@ -393,7 +394,7 @@ function forgotPassword() {
 // La password è stata cambiata su un altro dispositivo: chiede la nuova e aggiorna la copia locale.
 function renderRekey(rmeta, oldKey, typed = '') {
   shell(`<div class="setup lock">
-    <div class="brand"><div class="logo">L</div><h1>The Ledger</h1></div>
+    <div class="brand"><h1>The Ledger</h1></div>
     <form class="card" id="rekey-form">
       <p>La password dell'archivio è stata cambiata su un altro dispositivo. Inserisci la nuova password per aggiornare anche questo.</p>
       <label>Nuova password<input type="password" id="np" autocomplete="current-password" value="${esc(typed)}"></label>
@@ -563,15 +564,18 @@ function lockApp() {
 const TABS = [
   ['registra', 'Registra', '<path d="M12 5v14M5 12h14"/>'],
   ['movimenti', 'Movimenti', '<path d="M4 6h16M4 12h16M4 18h10"/>'],
-  ['bilancio', 'Bilancio', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
+  ['bilancio', 'Bilancio', '<path d="M4 5h16M4 10h16M4 16h16M4 19.5h16"/>'],
   ['indici', 'Indici', '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>'],
   ['conti', 'Conti', '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/>'],
   ['altro', 'Altro', '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>'],
 ];
 
 function renderMain() {
-  shell(`<header class="top"><div class="title"><div class="logo sm">L</div><span>The Ledger</span></div>
-      <div class="top-right"><button id="sync-pill" class="pill local"></button><button class="icon-btn" id="lockbtn" aria-label="Blocca" title="Blocca">🔒</button></div></header>
+  shell(`<header class="top"><div class="mast">
+      <button id="sync-pill" class="sync local"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.6 4.2 4.2 0 0 0 7 18z"/></svg></button>
+      <div class="name">The Ledger</div>
+      <button id="lockbtn" aria-label="Blocca" title="Blocca"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></button></div>
+      <div class="dateline" id="dateline"><span>${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</span><span class="st" id="sync-txt"></span></div></header>
     <nav class="tabs">${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}</nav>
     <main id="view"></main>`);
   $('.tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { app.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
@@ -584,6 +588,7 @@ function render() {
   if (!app.ledger) return;
   if (!$('#view')) return renderMain();
   $$('.tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === app.tab));
+  $('#dateline').hidden = ['bilancio', 'indici'].includes(app.tab); // lì al suo posto c'è la scelta del periodo
   // Nuovo contenitore a ogni cambio di vista: elimina i gestori di eventi precedenti.
   const old = $('#view');
   const v = old.cloneNode(false);
@@ -664,6 +669,7 @@ function viewRegistra(v) {
   const mode = localStorage.getItem(LS_RECEIPT) || (aiReady(app.ai) ? 'ai' : 'local');
   const aiOn = aiReady(app.ai);
   v.innerHTML = `${banners()}
+    <h1 class="pt">Nuovo movimento</h1>
     <section class="card quick">
       <label class="sr" for="q">Descrivi il movimento</label>
       <textarea id="q" rows="2" placeholder="Es. «ieri benzina 60 € con carta» o «stipendio 3.200»"></textarea>
@@ -671,13 +677,11 @@ function viewRegistra(v) {
         <button class="btn primary grow" id="go">Analizza</button>
         <label class="btn cam" title="Foto dello scontrino"><input type="file" accept="image/*" id="photo" hidden><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Scontrino</span></label>
       </div>
-      <div class="row between small muted">
-        <span>Lettura: ${aiOn ? `<b>${esc(PROVIDERS[app.ai.provider].label)}</b>` : '<b>locale</b> (senza AI)'}${aiOn ? ` · scontrini con ${mode === 'ai' ? 'AI' : 'OCR locale'}` : ''}</span>
-        <span><button class="link" id="stmt">Importa movimenti</button> · <button class="link" id="manual">Inserimento manuale</button></span>
-      </div>
+      <div class="row between"><button class="link" id="stmt">Importa movimenti</button><button class="link" id="manual">Inserimento manuale</button></div>
+      <p class="small muted">Lettura ${aiOn ? `con ${esc(PROVIDERS[app.ai.provider].label)}, scontrini con ${mode === 'ai' ? 'AI' : 'OCR locale'}` : 'locale, senza AI'}.</p>
     </section>
     <div id="draft"></div>
-    <section><h3 class="sec">Ultime registrazioni</h3><div id="recent">${entryList(app.ledger.entriesSorted().filter((e) => e.source !== 'apertura').slice(-8).reverse())}</div></section>`;
+    <section><h2 class="sec">Ultime registrazioni</h2><div id="recent">${entryList(app.ledger.entriesSorted().filter((e) => e.source !== 'apertura').slice(-8).reverse())}</div></section>`;
   bindBanners(v);
   const q = $('#q');
   const analyze = async () => {
@@ -965,15 +969,16 @@ function entrySummary(e) {
   return { kind: isAssetBuy ? 'asset' : kind, amount, label };
 }
 
+const dayLabel = (d) => new Date(d + 'T12:00:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', ...(yearOf(d) === new Date().getFullYear() ? {} : { year: 'numeric' }) });
 function entryList(list) {
   if (!list.length) return '<p class="muted empty">Nessuna registrazione.</p>';
   let html = '<ul class="entries">', lastDate = '';
   for (const e of list) {
-    if (e.date !== lastDate) { html += `<li class="day">${fdate(e.date)}</li>`; lastDate = e.date; }
+    if (e.date !== lastDate) { html += `<li class="day">${dayLabel(e.date)}</li>`; lastDate = e.date; }
     const s = entrySummary(e);
     const sign = s.kind === 'in' ? '+' : '';
     const fx = e.fx ? `<span class="small muted"> · ${fmtDec(e.fx.amount)} ${esc(e.fx.cur)}</span>` : '';
-    html += `<li class="entry" data-entry="${e.id}"><div class="e-main"><span class="e-desc">${esc(e.desc)}</span><span class="e-cat small muted">${esc(s.label)}${e.spread ? ' · su ' + e.spread.months + ' mesi' : ''}${e.deductible ? ' · 730' : ''}${app.ledger.isClosed(yearOf(e.date)) ? ' · 🔒' : ''}</span></div>
+    html += `<li class="entry" data-entry="${e.id}"><div class="e-main"><span class="e-desc">${esc(e.desc)}</span><span class="e-cat small muted">${esc(s.label)}${e.spread ? ' · su ' + e.spread.months + ' mesi' : ''}${e.deductible ? ' · 730' : ''}${app.ledger.isClosed(yearOf(e.date)) ? ' · chiuso' : ''}</span></div>
       <div class="e-amt ${s.kind}">${sign}${eur(s.kind === 'out' ? -s.amount : s.amount)}${fx}</div></li>`;
   }
   return html + '</ul>';
@@ -1025,16 +1030,22 @@ function viewMovimenti(v) {
   if (F.q) { const q = F.q.toLowerCase(); list = list.filter((e) => (e.desc || '').toLowerCase().includes(q) || e.lines.some((l) => accName(l.acc).toLowerCase().includes(q))); }
   const totIn = list.reduce((s, e) => s + (entrySummary(e).kind === 'in' ? entrySummary(e).amount : 0), 0);
   const totOut = list.reduce((s, e) => s + (entrySummary(e).kind === 'out' ? entrySummary(e).amount : 0), 0);
-  v.innerHTML = `<section class="mbar">
-      <div class="mbar-row">
-        <select id="fy" aria-label="Anno">${years.map((y) => `<option ${y === Number(F.year) ? 'selected' : ''}>${y}</option>`).join('')}</select>
-        <select id="fm" aria-label="Mese"><option value="">Tutti i mesi</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(F.month) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>
-        <select id="fa" aria-label="Conto">${accountOptions(() => true, F.acc, { empty: 'Tutti i conti' })}</select>
-      </div>
-      <div class="mbar-row"><input id="fq" type="search" placeholder="Cerca" value="${esc(F.q)}"><label class="chip-check"><input type="checkbox" id="fd" ${F.deductible ? 'checked' : ''}><span>Solo 730</span></label></div>
-      <div class="mbar-sum small"><span>${list.length} moviment${list.length === 1 ? 'o' : 'i'} · <span class="in">+${eur(totIn)}</span> · <span class="out">${eur(-totOut)}</span></span><button class="link small" id="csv">Esporta CSV</button></div>
+  const nf = (F.month ? 1 : 0) + (F.acc ? 1 : 0) + (F.deductible ? 1 : 0) + (Number(F.year) !== new Date().getFullYear() ? 1 : 0);
+  const sumF = [F.month ? `${MESI[Number(F.month) - 1].toLowerCase()} ${F.year}` : String(F.year), F.acc ? accName(F.acc) : '', F.deductible ? 'solo 730' : ''].filter(Boolean).join(', ');
+  v.innerHTML = `<h1 class="pt">Movimenti</h1>
+    <section class="stats"><div><div class="lbl">Entrate</div><div class="v in">${num(totIn)}</div></div><div><div class="lbl">Uscite</div><div class="v">${num(-totOut)}</div></div><div><div class="lbl">Differenza</div><div class="v">${num(totIn - totOut)}</div></div></section>
+    <section class="mbar">
+      <div class="mbar-row"><input id="fq" type="search" placeholder="Cerca" aria-label="Cerca" value="${esc(F.q)}"><button class="fbtn ${app.filtOpen ? 'on' : ''}" id="fopen" aria-expanded="${!!app.filtOpen}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg>Filtri${nf ? `<b>${nf}</b>` : ''}</button></div>
+      <div class="fpanel" ${app.filtOpen ? '' : 'hidden'}><div class="grid2">
+        <label>Anno<select id="fy">${years.map((y) => `<option ${y === Number(F.year) ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+        <label>Mese<select id="fm"><option value="">Tutti i mesi</option>${MESI.map((m, i) => `<option value="${i + 1}" ${Number(F.month) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
+        <label>Conto o categoria<select id="fa">${accountOptions(() => true, F.acc, { empty: 'Tutti i conti' })}</select></label>
+        <div class="row between"><label class="check"><input type="checkbox" id="fd" ${F.deductible ? 'checked' : ''}>Solo spese per il 730</label>${nf ? '<button class="link" id="freset">Azzera</button>' : ''}</div></div>
+      <div class="mbar-sum small"><span>${esc(sumF)}: ${list.length} moviment${list.length === 1 ? 'o' : 'i'}</span><button class="link small" id="csv">Esporta CSV</button></div>
     </section>
     <section id="list">${entryList(list)}</section>`;
+  $('#fopen').onclick = () => { app.filtOpen = !app.filtOpen; viewMovimenti(v); };
+  if ($('#freset')) $('#freset').onclick = () => { Object.assign(F, { year: new Date().getFullYear(), month: '', acc: '', deductible: false }); viewMovimenti(v); };
   const set = (k, val) => { F[k] = val; viewMovimenti(v); };
   $('#fy').onchange = (e) => set('year', e.target.value);
   $('#fm').onchange = (e) => set('month', e.target.value);
@@ -1076,7 +1087,7 @@ function periodControls(v, again) {
   const closed = app.ledger.isClosed(app.year);
   const note = closed ? 'Esercizio chiuso.' : p.to === `${app.year}-12-31` ? 'Situazione di fine anno.' : `Situazione al ${fdate(p.to)}, come se fosse il giorno di chiusura: ammortamenti e quote di competenza maturati fino a questa data.`;
   const html = `<section class="pbar" title="${esc(note)}">
-      <select id="by" aria-label="Esercizio">${years.map((y) => `<option value="${y}" ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' 🔒' : ''}</option>`).join('')}</select>
+      <select id="by" aria-label="Esercizio" class="yr">${years.map((y) => `<option value="${y}" ${y === app.year ? 'selected' : ''}>${y}${app.ledger.isClosed(y) ? ' (chiuso)' : ''}</option>`).join('')}</select>
       <span class="pbar-al">al</span>
       <input type="date" id="bd" aria-label="Situazione al" value="${p.to}" min="${p.from}" max="${app.year}-12-31">
       <label class="chip-check"><input type="checkbox" id="bc" ${app.compare ? 'checked' : ''}><span>vs ${app.year - 1}</span></label>
@@ -1099,13 +1110,14 @@ function viewIndici(v) {
 function viewBilancio(v) {
   const { p, pp, html, bind } = periodControls(v, () => viewBilancio(v));
   if (app.report === 'ind') app.report = 'ce';
-  const R = [['ce', 'Conto economico'], ['sp', 'Stato patrimoniale'], ['rf', 'Rendiconto'], ['mesi', 'Mesi']];
+  const R = [['ce', 'Economico'], ['sp', 'Patrimoniale'], ['rf', 'Rendiconto'], ['mesi', 'Mesi']];
   const scorta = app.state.cfg.safetyCash || 0;
   const ic = scorta ? app.ledger.investibleCash(p.to, scorta) : null;
   v.innerHTML = `${html}
-    ${ic ? `<button class="inv-line ${ic.investibile < 0 ? 'neg' : ''}" id="invline"><span>Liquidità disponibile per investimenti finanziari</span><b>${eur(ic.investibile)}</b><span class="info" aria-hidden="true">i</span></button>` : ''}
     <div class="seg wide">${R.map(([k, l]) => `<button data-r="${k}" class="${app.report === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <section id="rep" class="card report"></section>`;
+    <div id="rhero"></div>
+    ${ic ? `<button class="inv-line ${ic.investibile < 0 ? 'neg' : ''}" id="invline"><span>Liquidità disponibile per investimenti finanziari</span><b>${eur(ic.investibile)}</b>${ICON_INFO}</button>` : ''}
+    <section id="rep" class="report"></section>`;
   bind();
   $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) { app.report = b.dataset.r; viewBilancio(v); } };
   if ($('#invline')) $('#invline').onclick = () => {
@@ -1113,12 +1125,14 @@ function viewBilancio(v) {
     if (r) howModal(r, null, p, null);
   };
   const rep = $('#rep');
-  const draw = () => ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, pp);
+  const draw = () => { $('#rhero').innerHTML = ({ ce: repCE, sp: repSP, rf: repRF, mesi: repMesi })[app.report](rep, p, pp) || ''; };
   draw();
   rep.onclick = (e) => {
     const t = e.target.closest('[data-toggle]');
     if (t) { const k = t.dataset.toggle; if (app.open.has(k)) app.open.delete(k); else app.open.add(k); app.expandAll = false; return draw(); }
     if (e.target.closest('[data-expandall]')) { app.expandAll = !app.expandAll; if (!app.expandAll) app.open.clear(); return draw(); }
+    const w = e.target.closest('[data-view]');
+    if (w) { localStorage.setItem('bp.ceView', w.dataset.view); return draw(); }
     const m = e.target.closest('[data-schema]');
     if (m) { app.schema = m.dataset.schema; return draw(); }
     const a = e.target.closest('[data-acc]');
@@ -1126,86 +1140,157 @@ function viewBilancio(v) {
   };
 }
 
-const cols = (cur, prev, has) => `<td class="num">${eur(cur)}</td>${has ? `<td class="num muted">${eur(prev)}</td>` : ''}`;
+const cols = (cur, prev, has) => `<td class="num">${num(cur)}</td>${has ? `<td class="num muted">${num(prev)}</td>` : ''}`;
+const cols0 = (cur, prev, has) => `<td class="num">${fmtN(cur / 100, 0)}</td>${has ? `<td class="num muted">${fmtN(prev / 100, 0)}</td>` : ''}`;
 function head(p, pp, label = '') {
-  return `<thead><tr><th>${label}</th><th class="num">${fdate(p.to).slice(0, 5)}/${yearOf(p.to)}</th>${pp ? `<th class="num">${fdate(pp.to).slice(0, 5)}/${yearOf(pp.to)}</th>` : ''}</tr></thead>`;
+  return `<thead><tr><th>${label || (pp ? 'euro' : '')}</th><th class="num">${pp ? yearOf(p.to) : 'euro'}</th>${pp ? `<th class="num">${yearOf(pp.to)}</th>` : ''}</tr></thead>`;
 }
+const ICON_INFO = '<svg class="ico-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.1"/></svg>';
 
-function expandBar(extra = '') {
-  return `<div class="rep-bar">${extra}<span class="grow"></span><button class="link" data-expandall>${app.expandAll ? 'Comprimi tutto' : 'Espandi tutto'}</button></div>`;
+// Testata di un prospetto: la cifra che conta, in grande, con una frase che la spiega.
+function hero(label, cents, text = '') {
+  const v = fmtN(cents / 100, 0, '()', ' €');
+  return `<section class="hero"><div class="lbl">${label}</div><h1 class="big ${v.length > 10 ? 'long' : ''}">${v}</h1>${text ? `<p>${text}</p>` : ''}</section>`;
 }
+const schemaLink = () => (app.schema === 'cee' ? '<button class="link" data-schema="ricl">Riclassificato</button>' : '<button class="link" data-schema="cee">Civilistico</button>');
+const expandLink = () => `<button class="link" data-expandall>${app.expandAll ? 'Comprimi tutto' : 'Espandi tutto'}</button>`;
+const repHead = (title, right = '') => `<div class="rh"><h2>${title}</h2>${right}</div>`;
 
+// L'indicatore «si apre» resta attaccato all'ultima parola, così non va mai a capo da solo.
+const chevLabel = (label) => { const w = label.split(' '), last = w.pop(); return `${esc(w.join(' '))}${w.length ? ' ' : ''}<span class="nb">${esc(last)}<span class="chev" aria-hidden="true"></span></span>`; };
 // Voce di riepilogo apribile: mostra il totale e, se aperta, i conti che la compongono.
 function voceRows(key, label, cur, prev, has, rowsCur, rowsPrev, sign = 1, cls = '') {
   if (!cur && !prev) return '';
   const open = app.expandAll || app.open.has(key);
+  return `<tr class="voce ${cls} ${open ? 'open' : ''}" data-toggle="${key}"><td>${chevLabel(label)}${has ? pctChange(cur, prev) : ''}</td>${cols(sign * cur, sign * prev, has)}</tr>` +
+    (open ? subRows(has, rowsCur, rowsPrev, sign).map((r) => `<tr class="acc sub ${r.attr ? '' : 'plain'}" ${r.attr}><td>${r.name}</td>${cols(r.cur, r.prev, has)}</tr>`).join('') : '');
+}
+function subRows(has, rowsCur, rowsPrev, sign = 1) {
   const amt = (rows, id) => ((rows || []).find((r) => r.acc.id === id) || { amount: 0 }).amount;
   const names = new Map([...(rowsPrev || []), ...rowsCur].map((r) => [r.acc.id, r.acc.name + (r.estimated ? ' · stimata' : '')]));
   const ids = [...new Set([...rowsCur.map((r) => r.acc.id), ...(rowsPrev || []).map((r) => r.acc.id)])].sort((a, b) => Math.abs(amt(rowsCur, b)) - Math.abs(amt(rowsCur, a)));
-  const real = (id) => { const a = app.state.accounts.get(id); return a ? `data-acc="${id}"` : ''; };
-  return `<tr class="voce ${cls} ${open ? 'open' : ''}" data-toggle="${key}"><td><span class="chev" aria-hidden="true"></span>${esc(label)}${has ? pctChange(cur, prev) : ''}</td>${cols(sign * cur, sign * prev, has)}</tr>` +
-    (open ? ids.map((id) => `<tr class="acc sub ${real(id) ? '' : 'plain'}" ${real(id)}><td>${esc(names.get(id) || accName(id))}</td>${cols(sign * amt(rowsCur, id), sign * amt(rowsPrev, id), has)}</tr>`).join('') : '');
+  return ids.map((id) => ({ name: esc(names.get(id) || accName(id)), attr: app.state.accounts.get(id) ? `data-acc="${id}"` : '', cur: sign * amt(rowsCur, id), prev: sign * amt(rowsPrev, id) }));
 }
 
-const schemaSwitch = () => `<div class="seg mini">${[['ricl', 'Riclassificato'], ['cee', 'Civilistico']].map(([k, l]) => `<button data-schema="${k}" class="${app.schema === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+// ---- Tabella a cascata ----
+// Ogni riga è { t: 'flow' (si somma al progressivo) | 'grp' (totale di un gruppo, seguito dalle sue voci) | 'res' (risultato), cur, … }.
+// La barra di una voce parte da dove finisce quella sopra; un raccordo verticale le collega.
+function cascadeCells(items) {
+  let run = 0; const pos = [0];
+  for (const it of items) {
+    if (it.t === 'res') { it.a = 0; it.b = it.cur; it.top = run; run = it.cur; it.bot = run; }
+    else if (it.t === 'grp') { it.a = run; it.b = run + it.cur; it.top = run; it.bot = run; }
+    else { it.a = run; it.b = run + it.cur; it.top = run; run = it.b; it.bot = run; }
+    pos.push(it.a, it.b);
+  }
+  let lo = Math.min(...pos), hi = Math.max(...pos);
+  if (hi === lo) hi = lo + 1;
+  const raw = (hi - lo) / 2, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [5, 2.5, 2, 1].map((m) => m * mag).find((s) => s <= raw) || mag;
+  if (lo < 0) lo -= (hi - lo) * 0.02;
+  const X = (v) => (((v - lo) / (hi - lo)) * 100).toFixed(2) + '%';
+  const ticks = []; for (let v = 0; v <= hi; v += step) ticks.push(v);
+  const grid = ticks.map((v) => `<i class="g ${v ? '' : 'z'}" style="left:${X(v)}"></i>`).join('');
+  const tick = (v) => (v === 0 ? '0' : step >= 100000 ? group(String(v / 100000).replace('.', ',')) + ' mila' : fmtN(v / 100, 0));
+  // In testa solo lo zero e l'ultima tacca che ci sta: di più, su iPhone, si sovrapporrebbero.
+  const lastT = [...ticks].reverse().find((v) => (v - lo) / (hi - lo) <= 0.86) || 0;
+  const headCell = `<th class="wf"><div class="wfi"><i class="tk ${lo < 0 ? '' : 'z'}" style="left:${X(0)}">0</i>${lastT ? `<i class="tk" style="left:${X(lastT)}">${tick(lastT)}</i>` : ''}</div></th>`;
+  const cell = (it, i) => {
+    const l = Math.min(it.a, it.b), w = Math.abs(it.b - it.a);
+    const cls = it.t === 'res' ? '' : it.t === 'grp' ? 'grp' : it.first ? '' : it.cur < 0 ? 'out' : 'add';
+    return `<td class="wf"><div class="wfi" aria-hidden="true">${grid}${i ? `<i class="k t" style="left:${X(it.top)}"></i>` : ''}${i < items.length - 1 ? `<i class="k d" style="left:${X(it.bot)}"></i>` : ''}<i class="b ${cls}" style="left:${X(l)};width:${((w / (hi - lo)) * 100).toFixed(2)}%"></i></div></td>`;
+  };
+  const pass = (it) => `<td class="wf"><div class="wfi" aria-hidden="true">${grid}<i class="k p" style="left:${X(it.bot)}"></i></div></td>`;
+  return { headCell, cell, pass };
+}
+const ceView = () => (localStorage.getItem('bp.ceView') === 'cascata' ? 'cascata' : 'pct');
 
-// Conto economico riclassificato a margini: EBITDA, EBIT, EBT, risultato netto, autofinanziamento.
+// Conto economico riclassificato a margini: EBITDA, EBIT, EBT, EAT, autofinanziamento.
+// Due viste della stessa tabella: incidenza % sui ricavi oppure cascata dai ricavi all'EAT.
 function repCERicl(el, p, pp) {
   const c = app.ledger.incomeStatementRicl(p.from, p.to);
   const o = pp ? app.ledger.incomeStatementRicl(pp.from, pp.to) : null;
-  const has = !!o;
-  const V = (key, label, cur, prev, sign = 1, cls = '') => voceRows('rc:' + key, label, cur.total, prev ? prev.total : 0, has, cur.rows, prev && prev.rows, sign, cls);
-  const total = (label, cur, prev, strong = false, hint = '') => `<tr class="tot ${strong ? 'strong' : ''}"><td>${label}${hint ? `<div class="small muted thin">${hint}</div>` : ''}</td>${cols(cur, prev, has)}</tr>`;
-  const vociCosti = c.voci.map((v) => {
-    const ov = o ? o.voci.find((x) => x.key === v.key) : null;
-    return voceRows('rc:' + v.key, v.label.charAt(0).toUpperCase() + v.label.slice(1), v.total, ov ? ov.total : 0, has, v.rows, ov && ov.rows, -1, 'lvl2');
-  }).join('') + (o ? o.voci.filter((ov) => !c.voci.some((v) => v.key === ov.key)).map((ov) => voceRows('rc:' + ov.key, ov.label, 0, ov.total, has, [], ov.rows, -1, 'lvl2')).join('') : '');
-  el.innerHTML = `${expandBar(schemaSwitch())}<table class="rep ricl">${head(p, pp)}<tbody>
-    ${V('ric', 'Ricavi totali', c.ric, o && o.ric, 1, 'lvl1')}
-    <tr class="grp"><td>Costi totali</td>${cols(-c.costi.total, o ? -o.costi.total : 0, has)}</tr>
-    ${vociCosti}
-    ${total('EBITDA', c.ebitda, o && o.ebitda, true)}
-    ${V('amm', 'Ammortamenti e svalutazioni dei beni', c.amm, o && o.amm, -1, 'lvl1')}
-    ${total('EBIT', c.ebit, o && o.ebit, true)}
-    ${V('patr', 'Gestione degli investimenti (netto)', c.patr, o && o.patr, 1, 'lvl1')}
-    ${V('fin', 'Oneri finanziari', c.oneri, o && o.oneri, -1, 'lvl1')}
-    ${V('rett', 'Rettifiche di valore', c.rett, o && o.rett, 1, 'lvl1')}
-    ${V('nonric', 'Componenti non ricorrenti', c.nonric, o && o.nonric, 1, 'lvl1')}
-    ${total('EBT', c.ebt, o && o.ebt)}
-    ${V('imp', 'Imposte sul reddito', c.imp, o && o.imp, -1, 'lvl1')}
-    ${total('EAT', c.netto, o && o.netto, true)}
-    <tr class="acc plain"><td>+ Poste non monetarie</td>${cols(c.nonMon, o && o.nonMon, has)}</tr>
-    ${total('Autofinanziamento', c.autofin, o && o.autofin)}
-    </tbody></table>
-    <p class="small muted">Gestione degli investimenti: affitti, dividendi, interessi attivi e plusvalenze, al netto dei costi e degli ammortamenti degli immobili a reddito. Rettifiche di valore: rivalutazioni e svalutazioni di titoli e immobili, non realizzate. Tocca una voce per il dettaglio.</p>`;
+  const has = !!o, casc = ceView() === 'cascata';
+  const items = [];
+  const flow = (key, label, cur, prev, sign, extra = {}) => { if (cur.total || (prev && prev.total)) items.push({ t: 'flow', key: 'rc:' + key, label, sign, cur: sign * cur.total, prev: prev ? sign * prev.total : 0, rc: cur.rows, rp: prev ? prev.rows : [], ...extra }); };
+  const res = (label, cur, prev, final) => items.push({ t: 'res', label, cur, prev: prev || 0, final });
+  flow('ric', 'Ricavi totali', c.ric, o && o.ric, 1, { first: true });
+  if (c.costi.total || (o && o.costi.total)) items.push({ t: 'grp', label: 'Costi totali', cur: -c.costi.total, prev: o ? -o.costi.total : 0 });
+  const zero = { total: 0, rows: [] };
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  const NOMI = { B6: 'Acquisti di beni', B7: 'Servizi', B8: 'Affitti e noleggi', B14: 'Oneri diversi' };
+  const keys = [...new Set([...c.voci, ...(o ? o.voci : [])].map((v) => v.key))];
+  for (const k of keys) {
+    const v = c.voci.find((x) => x.key === k), ov = o && o.voci.find((x) => x.key === k);
+    flow(k, NOMI[k] || cap((v || ov).label), v || zero, ov || (o ? zero : null), -1, { child: true });
+  }
+  res('EBITDA', c.ebitda, o && o.ebitda);
+  flow('amm', 'Ammortamenti e svalutazioni', c.amm, o && o.amm, -1);
+  res('EBIT', c.ebit, o && o.ebit);
+  flow('patr', 'Gestione degli investimenti', c.patr, o && o.patr, 1);
+  flow('fin', 'Oneri finanziari', c.oneri, o && o.oneri, -1);
+  flow('rett', 'Rettifiche di valore', c.rett, o && o.rett, 1);
+  flow('nonric', 'Componenti non ricorrenti', c.nonric, o && o.nonric, 1);
+  res('EBT', c.ebt, o && o.ebt);
+  flow('imp', 'Imposte sul reddito', c.imp, o && o.imp, -1);
+  res('EAT', c.netto, o && o.netto, true);
+  const W = cascadeCells(items);
+  const cc = casc && has ? cols0 : cols; // cascata e confronto insieme: euro interi, altrimenti su iPhone non ci stanno
+  // Incidenza sui ricavi: i costi si leggono come quota (20,4), non come numero negativo.
+  const pc = (v, cost) => `<td class="num pc">${c.ric.total > 0 ? fmtN(((cost ? -v : v) / c.ric.total) * 100, 1) : '—'}</td>`;
+  const body = items.map((it, i) => {
+    const mid = casc ? W.cell(it, i) : pc(it.cur, it.t === 'grp' || (it.t === 'flow' && it.sign < 0));
+    if (it.t === 'res') return `<tr class="${it.final ? 'f' : 'r'}"><td>${it.label}</td>${mid}${cc(it.cur, it.prev, has)}</tr>`;
+    if (it.t === 'grp') return `<tr class="lead"><td>${it.label}</td>${mid}${cc(it.cur, it.prev, has)}</tr>`;
+    const open = app.expandAll || app.open.has(it.key);
+    return `<tr class="voce ${it.first ? 'lead' : ''} ${it.child ? 'child' : ''} ${open ? 'open' : ''}" data-toggle="${it.key}"><td>${chevLabel(it.label)}</td>${mid}${cc(it.cur, it.prev, has)}</tr>` +
+      (open ? subRows(has, it.rc, it.rp, it.sign).map((r) => `<tr class="acc sub ${r.attr ? '' : 'plain'}" ${r.attr}><td>${it.key === 'rc:amm' ? r.name.replace('Ammortamento ', '') : r.name}</td>${casc ? W.pass(it) : pc(r.cur, it.sign < 0)}${cc(r.cur, r.prev, has)}</tr>`).join('') : '');
+  }).join('');
+  const quota = c.ric.total > 0 ? (c.netto / c.ric.total) * 100 : null;
+  const text = quota == null ? '' : c.netto >= 0 ? `Di ogni 100 € di ricavi ne restano <b>${fmtN(quota, 1)}</b> dopo costi, ammortamenti, investimenti e imposte.` : 'I costi hanno superato le entrate del periodo.';
+  el.innerHTML = `<section class="rsec">${repHead('Conto economico', schemaLink())}
+    <div class="rbar"><div class="sw2" role="group" aria-label="Vista della tabella"><button data-view="pct" class="${casc ? '' : 'on'}" aria-pressed="${!casc}">% sui ricavi</button><button data-view="cascata" class="${casc ? 'on' : ''}" aria-pressed="${casc}">Cascata</button></div>${expandLink()}</div>
+    <table class="rep ricl ${casc ? 'casc' : ''} ${has ? 'cmp' : ''}"><thead><tr><th>Riclassificato</th>${casc ? W.headCell : '<th class="num">% ricavi</th>'}<th class="num">${has ? yearOf(p.to) : 'euro'}</th>${has ? `<th class="num">${yearOf(pp.to)}</th>` : ''}</tr></thead><tbody>${body}</tbody></table>
+    ${casc ? `<div class="legend"><span><i></i>Ricavi e risultati</span><span><i class="out"></i>Costi</span><span><i class="add"></i>Si aggiunge</span></div>
+      <p class="rep-note">Ogni barra parte da dove finisce quella sopra: i costi tolgono verso sinistra, i risultati (EBITDA, EBIT, EBT, EAT) mostrano quello che resta a quel punto.</p>` : ''}</section>
+    <section class="rsec">${repHead('Autofinanziamento')}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${head(p, has ? pp : null)}<tbody>
+      <tr><td>EAT</td>${cols(c.netto, o && o.netto, has)}</tr>
+      <tr><td>Poste non monetarie</td>${cols(c.nonMon, o && o.nonMon, has)}</tr>
+      <tr class="f"><td>Autofinanziamento</td>${cols(c.autofin, o && o.autofin, has)}</tr></tbody></table></section>
+    <section class="rsec" id="mch">${repHead('Ricavi e costi, mese per mese')}<div class="mchart"></div></section>
+    <p class="rep-note">Tocca una voce per vedere le categorie che la compongono, poi una categoria per i movimenti. Gestione degli investimenti: affitti, dividendi, interessi attivi e plusvalenze, al netto dei costi e degli ammortamenti degli immobili a reddito. Rettifiche di valore: rivalutazioni e svalutazioni non realizzate. L'autofinanziamento è l'EAT più i costi che non sono uscite di denaro.</p>`;
+  drawMonths($('#mch .mchart', el), app.ledger.monthly(yearOf(p.from), p.to));
+  return hero("EAT, risultato dell'esercizio", c.netto, text);
 }
 
 function repCE(el, p, pp) {
   if (app.schema !== 'cee') return repCERicl(el, p, pp);
-  const modes = schemaSwitch();
   const c = app.ledger.incomeStatementCEE(p.from, p.to);
   const o = pp ? app.ledger.incomeStatementCEE(pp.from, pp.to) : null;
   const has = !!o;
   const voce = (k) => {
     const v = c.voci[k], ov = o ? o.voci[k] : null;
-    return voceRows('ce:' + k, v.label, v.total, ov ? ov.total : 0, has, v.rows, ov && ov.rows, v.sign || 1);
+    return voceRows('ce:' + k, v.label, v.total, ov ? ov.total : 0, has, v.rows, ov && ov.rows, v.sign || 1, 'child');
   };
   const sec = (label, cur, prev, keys) => {
     const body = keys.map(voce).join('');
     return body ? `<tr class="grp"><td>${label}</td>${cols(cur, prev, has)}</tr>${body}` : '';
   };
   const total = (label, cur, prev, strong = false) => `<tr class="tot ${strong ? 'strong' : ''}"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
-  el.innerHTML = `${expandBar(modes)}<table class="rep">${head(p, pp)}<tbody>
+  el.innerHTML = `<section class="rsec">${repHead('Conto economico', schemaLink())}<div class="rbar">${expandLink()}</div>
+    <table class="rep ${has ? 'cmp' : ''}">${head(p, pp, 'Civilistico')}<tbody>
     ${sec('A) Valore della produzione', c.A, o && o.A, ['A1', 'A5'])}
     ${sec('B) Costi della produzione', c.B, o && o.B, ['B6', 'B7', 'B8', 'B9', 'B10', 'B14'])}
-    ${total('Differenza tra valore e costi della produzione (A − B)', c.diff, o && o.diff, true)}
+    ${total('Differenza tra valore e costi della produzione (A − B)', c.diff, o && o.diff)}
     ${sec('C) Proventi e oneri finanziari', c.C, o && o.C, ['C15', 'C16', 'C17'])}
     ${sec('D) Rettifiche di valore di attività', c.D, o && o.D, ['D18', 'D19'])}
     ${total('Risultato prima delle imposte (A − B ± C ± D)', c.ante, o && o.ante)}
     ${voce('E20')}
     ${total("21) Risultato dell'esercizio", c.risultato, o && o.risultato, true)}
     </tbody></table>
-    <p class="small muted">Schema del codice civile (art. 2425) adattato a un bilancio personale. Tocca una voce per vedere le categorie che la compongono, poi una categoria per i movimenti.</p>`;
+    <p class="rep-note">Schema del codice civile (art. 2425) adattato a un bilancio personale. Tocca una voce per vedere le categorie che la compongono, poi una categoria per i movimenti.</p></section>`;
+  return hero("Risultato dell'esercizio", c.risultato);
 }
 
 function pctChange(cur, prev) {
@@ -1213,6 +1298,24 @@ function pctChange(cur, prev) {
   const d = (cur - prev) / Math.abs(prev);
   if (Math.abs(d) < 0.005) return '';
   return ` <span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${fmtN(Math.round(d * 100), 0, '()', '%')}</span>`;
+}
+
+// Attivo e fonti in proporzione: due colonne alte uguali. Le fasce troppo sottili si leggono nelle righe sotto.
+function compChart(left, right) {
+  const H = 264, MIN = 44;
+  const col = (title, list) => {
+    const L = list.filter((x) => x.v > 0), tot = L.reduce((t, x) => t + x.v, 0);
+    const avail = H - 2 * (L.length - 1);
+    const hs = L.map((x) => Math.max(4, (x.v / tot) * avail));
+    return `<div><div class="ch">${title}</div>${L.map((x, i) => `<div class="bk ${x.cls}" style="height:${hs[i].toFixed(1)}px;${hs[i] < MIN ? 'padding:0;' : ''}${i === L.length - 1 ? 'margin-bottom:0' : ''}">${hs[i] >= MIN ? `${x.label}<b>${fmtN(x.v / 100, 0)}</b>` : ''}</div>`).join('')}
+      ${L.map((x, i) => (hs[i] < MIN ? `<div class="bl"><span><i class="bk ${x.cls}" style="padding:0;margin:0"></i>${x.label}</span><b>${fmtN(x.v / 100, 0)}</b></div>` : '')).join('')}</div>`;
+  };
+  return `<div class="comp" role="img" aria-label="Composizione di attivo e fonti in proporzione">${col('Quello che possiedi', left)}${col('Come è finanziato', right)}</div>`;
+}
+function heroPN(s) {
+  const q = s.totAttivo > 0 ? (s.pn.totale / s.totAttivo) * 100 : null;
+  const text = q == null ? '' : s.totPassivo <= 0 ? 'Non hai debiti: tutto quello che possiedi è tuo.' : s.pn.totale > 0 ? `Il <b>${fmtN(q, 0)}%</b> di quello che possiedi è tuo, il resto è finanziato da debiti.` : 'I debiti superano il valore di quello che possiedi.';
+  return hero('Patrimonio netto', s.pn.totale, text);
 }
 
 function repSPRicl(el, p, pp) {
@@ -1226,7 +1329,7 @@ function repSPRicl(el, p, pp) {
     const groups = [...new Set([...s[side], ...(o ? o[side] : [])].map((r) => r.acc.group))].sort((a, b) => GROUPS[a].order - GROUPS[b].order);
     return groups.map((g) => {
       const rc = s[side].filter((r) => r.acc.group === g), rp = o ? o[side].filter((r) => r.acc.group === g) : [];
-      return voceRows(`sr:${key}:${g}`, GROUPS[g].label, sum(rc), sum(rp), has, rc, rp);
+      return voceRows(`sr:${key}:${g}`, GROUPS[g].label, sum(rc), sum(rp), has, rc, rp, 1, 'child');
     }).join('');
   };
   const plainRows = (side) => {
@@ -1235,36 +1338,41 @@ function repSPRicl(el, p, pp) {
       const [id, name] = k.split('|');
       const f = (sh) => (sh ? (sh[side].find((r) => r.acc.id === id && r.acc.name === name) || { amount: 0 }).amount : 0);
       const est = (s[side].find((r) => r.acc.id === id && r.acc.name === name) || {}).estimated;
-      return `<tr class="acc lvl2r" ${app.state.accounts.get(id) ? `data-acc="${id}"` : ''}><td>${esc(name)}${est ? ' <span class="small muted">· stimata sulle rate</span>' : ''}</td>${cols(f(s), f(o), has)}</tr>`;
+      return `<tr class="child" ${app.state.accounts.get(id) ? `data-acc="${id}"` : ''}><td>${esc(name)}${est ? ' <span class="small muted">stimata sulle rate</span>' : ''}</td>${cols(f(s), f(o), has)}</tr>`;
     }).join('');
   };
   const grp = (label, cur, prev) => `<tr class="grp"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
-  const pnRow = (label, cur, prev) => `<tr class="acc plain lvl2r"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
-  const h = `<thead><tr><th></th><th class="num">${fdate(p.to)}</th>${has ? `<th class="num">31/12/${yearOf(p.to) - 1}</th>` : ''}</tr></thead>`;
-  const margin = (label, cur, prev, hint) => `<tr class="acc plain"><td>${label}<div class="small muted thin">${hint}</div></td>${cols(cur, prev, has)}</tr>`;
-  el.innerHTML = `${expandBar(schemaSwitch())}<div class="sp">
-    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Attivo</td></tr>
+  const pnRow = (label, cur, prev) => `<tr class="child"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  const h = spHead(p, has);
+  const margin = (label, cur, prev, hint) => `<tr><td>${label}<div class="small muted thin">${hint}</div></td>${cols(cur, prev, has)}</tr>`;
+  el.innerHTML = `${s.pn.totale > 0 && s.totAttivo > 0 ? `<section class="rsec">${repHead('Come si compone')}
+      ${compChart([{ label: 'Attivo non corrente', v: s.totNonCorr, cls: '' }, { label: 'Attivo corrente', v: s.totCorr, cls: 'lite' }], [{ label: 'Patrimonio netto', v: s.pn.totale, cls: 'pn' }, { label: 'Debiti a lungo', v: s.totLungo, cls: 'lun' }, { label: 'Debiti a breve', v: s.totBreve, cls: 'bre' }])}</section>` : ''}
+    <div class="sp"><div class="rsec">${repHead('Attivo', `<span class="rl">${expandLink()}${schemaLink()}</span>`)}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${grp('Attivo corrente', s.totCorr, o && o.totCorr)}${byGroup('corrente', 'c')}
       ${grp('Attivo non corrente', s.totNonCorr, o && o.totNonCorr)}${byGroup('nonCorrente', 'n')}
-      <tr class="tot strong"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table>
-    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Patrimonio netto e passività</td></tr>
+      <tr class="f"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table></div>
+    <div class="rsec">${repHead('Patrimonio netto e passività')}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${grp('Patrimonio netto', s.pn.totale, o && o.pn.totale)}
       ${pnRow('Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
       ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('Riserva di valutazione titoli', s.pn.riserve, o && o.pn.riserve) : ''}
-      ${pnRow('Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
-      ${pnRow("Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
+      ${s.pn.precedenti || (o && o.pn.precedenti) ? pnRow('Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti) : ''}
+      ${pnRow("EAT dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
       ${s.totBreve || (o && o.totBreve) ? grp('Passività a breve termine', s.totBreve, o && o.totBreve) + plainRows('breve') : ''}
       ${s.totLungo || (o && o.totLungo) ? grp('Passività a lungo termine', s.totLungo, o && o.totLungo) + plainRows('lungo') : ''}
-      <tr class="tot strong"><td>Totale patrimonio netto e passività</td>${cols(s.pn.totale + s.totPassivo, o && o.pn.totale + o.totPassivo, has)}</tr></tbody></table>
+      <tr class="f"><td>Totale a pareggio</td>${cols(s.pn.totale + s.totPassivo, o && o.pn.totale + o.totPassivo, has)}</tr></tbody></table></div>
     </div>
-    <table class="rep"><tbody><tr class="head"><td colspan="3">Margini</td></tr>
+    <section class="rsec">${repHead('Margini')}<div style="height:8px"></div><table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${margin('Capitale circolante netto', s.ccn, o && o.ccn, 'Attivo corrente meno passività a breve termine')}
       ${margin('Margine di struttura', s.margineStruttura, o && o.margineStruttura, 'Patrimonio netto meno attivo non corrente')}
       ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e investimenti liquidabili meno debiti finanziari (negativa = debito netto)')}
-    </tbody></table>
+    </tbody></table></section>
     ${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}.</p>` : ''}
-    <p class="small muted">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;
+    <p class="rep-note">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;
+  return heroPN(s);
 }
+const spHead = (p, has) => `<thead><tr><th>${has ? 'euro' : ''}</th><th class="num">${has ? fdate(p.to) : 'euro'}</th>${has ? `<th class="num">31/12/${yearOf(p.to) - 1}</th>` : ''}</tr></thead>`;
 
 function repSP(el, p, pp) {
   if (app.schema !== 'cee') return repSPRicl(el, p, pp);
@@ -1276,7 +1384,7 @@ function repSP(el, p, pp) {
   const sum = (rows) => rows.reduce((t, r) => t + r.amount, 0);
   const sub = (side, key, label, groups) => {
     const rc = rowsOf(s, side, groups), rp = rowsOf(o, side, groups);
-    return { html: voceRows('sp:' + key, label, sum(rc), sum(rp), has, rc, rp), cur: sum(rc), prev: sum(rp) };
+    return { html: voceRows('sp:' + key, label, sum(rc), sum(rp), has, rc, rp, 1, 'child'), cur: sum(rc), prev: sum(rp) };
   };
   let attivo = '';
   for (const [L, label, subs] of SP_SCHEMA.attivo) {
@@ -1286,43 +1394,59 @@ function repSP(el, p, pp) {
     attivo += `<tr class="grp"><td>${L}) ${esc(label)}</td>${cols(cur, prev, has)}</tr>${parts.map((x) => x.html).join('')}`;
   }
   const debParts = SP_SCHEMA.debiti.map(([, sl, groups], i) => sub('passivo', 'D' + i, sl, groups));
-  const pnRow = (label, cur, prev) => `<tr class="acc plain"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
-  const h = `<thead><tr><th></th><th class="num">${fdate(p.to)}</th>${has ? `<th class="num">31/12/${yearOf(p.to) - 1}</th>` : ''}</tr></thead>`;
-  el.innerHTML = `${expandBar(schemaSwitch())}<div class="sp">
-    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Attivo</td></tr>${attivo}
-      <tr class="tot strong"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table>
-    <table class="rep">${h}<tbody><tr class="head"><td colspan="3">Passivo</td></tr>
+  const pnRow = (label, cur, prev) => `<tr class="child"><td>${label}</td>${cols(cur, prev, has)}</tr>`;
+  const h = spHead(p, has);
+  el.innerHTML = `<div class="sp"><div class="rsec">${repHead('Attivo', `<span class="rl">${expandLink()}${schemaLink()}</span>`)}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${h}<tbody>${attivo}
+      <tr class="f"><td>Totale attivo</td>${cols(s.totAttivo, o && o.totAttivo, has)}</tr></tbody></table></div>
+    <div class="rsec">${repHead('Passivo')}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       <tr class="grp"><td>A) Patrimonio netto</td>${cols(s.pn.totale, o && o.pn.totale, has)}</tr>
       ${pnRow('I) Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
       ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('III) Riserve di valutazione', s.pn.riserve, o && o.pn.riserve) : ''}
       ${pnRow('VIII) Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti)}
       ${pnRow("IX) Risultato dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
       ${s.totPassivo || (o && o.totPassivo) ? `<tr class="grp"><td>D) Debiti</td>${cols(s.totPassivo, o && o.totPassivo, has)}</tr>${debParts.map((x) => x.html).join('')}` : ''}
-      <tr class="tot strong"><td>Totale passivo</td>${cols(s.totPassivo + s.pn.totale, o && o.totPassivo + o.pn.totale, has)}</tr></tbody></table>
+      <tr class="f"><td>Totale passivo</td>${cols(s.totPassivo + s.pn.totale, o && o.totPassivo + o.pn.totale, has)}</tr></tbody></table></div>
     </div>${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}: controlla le registrazioni avanzate.</p>` : ''}
-    <p class="small muted">Schema del codice civile (art. 2424). I beni sono al costo meno gli ammortamenti, titoli e immobili all'ultimo valore registrato. Il confronto è con la chiusura dell'anno precedente. Tocca una voce per il dettaglio.</p>`;
+    <p class="rep-note">Schema del codice civile (art. 2424). I beni sono al costo meno gli ammortamenti, titoli e immobili all'ultimo valore registrato. Il confronto è con la chiusura dell'anno precedente. Tocca una voce per il dettaglio.</p>`;
+  return heroPN(s);
 }
 
 function repRF(el, p, pp) {
   const c = app.ledger.cashFlow(p.from, p.to);
   const o = pp ? app.ledger.cashFlow(pp.from, pp.to) : null;
   const has = !!o;
+  const items = [
+    { t: 'flow', first: true, lead: true, label: 'Liquidità iniziale', cur: c.iniziale, prev: o ? o.iniziale : 0 },
+    { t: 'flow', label: 'Gestione corrente', cur: c.op.total, prev: o ? o.op.total : 0 },
+    { t: 'flow', label: 'Investimenti', cur: c.inv.total, prev: o ? o.inv.total : 0 },
+    { t: 'flow', label: 'Finanziamenti', cur: c.fin.total, prev: o ? o.fin.total : 0 },
+    { t: 'res', label: 'Liquidità finale', cur: c.finale, prev: o ? o.finale : 0 }];
+  const W = cascadeCells(items);
   const sec = (key, label) => {
     const ids = new Set([...c[key].rows.map((r) => r.acc.id), ...(o ? o[key].rows.map((r) => r.acc.id) : [])]);
     const pr = (id) => (o ? (o[key].rows.find((r) => r.acc.id === id) || { amount: 0 }).amount : 0);
     const cr = (id) => (c[key].rows.find((r) => r.acc.id === id) || { amount: 0 }).amount;
     return `<tr class="grp"><td>${label}</td>${cols(c[key].total, o && o[key].total, has)}</tr>` +
-      [...ids].sort((a, b) => cr(b) - cr(a)).map((id) => `<tr class="acc" data-acc="${id}"><td>${esc(accName(id))}</td>${cols(cr(id), pr(id), has)}</tr>`).join('');
+      [...ids].sort((a, b) => cr(b) - cr(a)).map((id) => `<tr class="child" data-acc="${id}"><td>${esc(accName(id))}</td>${cols(cr(id), pr(id), has)}</tr>`).join('');
   };
-  el.innerHTML = `<table class="rep">${head(p, pp)}<tbody>
-    <tr class="tot"><td>Liquidità iniziale${c.apertura ? ' (con saldi di apertura)' : ''}</td>${cols(c.iniziale, o && o.iniziale, has)}</tr>
+  el.innerHTML = `<section class="rsec">${repHead('Da dove viene la variazione')}<div style="height:10px"></div>
+    <table class="rep casc ${has ? 'cmp' : ''}"><thead><tr><th></th>${W.headCell}<th class="num">${has ? yearOf(p.to) : 'euro'}</th>${has ? `<th class="num">${yearOf(pp.to)}</th>` : ''}</tr></thead><tbody>
+    ${items.map((it, i) => `<tr class="${it.t === 'res' ? 'f' : it.lead ? 'lead' : ''}"><td>${it.label}</td>${W.cell(it, i)}${(has ? cols0 : cols)(it.cur, it.prev, has)}</tr>`).join('')}</tbody></table>
+    <div class="legend"><span><i></i>Liquidità</span><span><i class="add"></i>Entrate nette</span><span><i class="out"></i>Uscite nette</span></div></section>
+    <section class="rsec">${repHead('Rendiconto finanziario')}<div style="height:8px"></div>
+    <table class="rep ${has ? 'cmp' : ''}">${head(p, pp)}<tbody>
+    <tr class="lead"><td>Liquidità iniziale${c.apertura ? ' (con saldi di apertura)' : ''}</td>${cols(c.iniziale, o && o.iniziale, has)}</tr>
     ${sec('op', 'A. Flusso della gestione corrente')}
     ${sec('inv', 'B. Flusso degli investimenti')}
     ${sec('fin', 'C. Flusso dei finanziamenti')}
     <tr class="tot"><td>Flusso netto (A+B+C)</td>${cols(c.netto, o && o.netto, has)}</tr>
-    <tr class="tot strong"><td>Liquidità finale</td>${cols(c.finale, o && o.finale, has)}</tr>
+    <tr class="f"><td>Liquidità finale</td>${cols(c.finale, o && o.finale, has)}</tr>
     </tbody></table>${c.quadra ? `<p class="banner warn">Squadratura di ${eur(c.quadra)}.</p>` : ''}
-    <p class="small muted">Movimenti effettivi di conti correnti e contanti (metodo diretto). Le spese con carta di credito diventano flusso quando la carta viene addebitata sul conto. Gestione corrente: entrate e spese di tutti i giorni. Investimenti: acquisti e vendite di case, auto, beni e titoli. Finanziamenti: mutui e prestiti ottenuti o rimborsati.</p>`;
+    <p class="rep-note">Movimenti effettivi di conti correnti e contanti (metodo diretto). Le spese con carta di credito diventano flusso quando la carta viene addebitata sul conto. Gestione corrente: entrate e spese di tutti i giorni. Investimenti: acquisti e vendite di case, auto, beni e titoli. Finanziamenti: mutui e prestiti ottenuti o rimborsati.</p></section>`;
+  const abs = eur(Math.abs(c.netto));
+  return hero('Liquidità finale', c.finale, c.netto ? `È ${c.netto > 0 ? 'aumentata' : 'diminuita'} di <b>${abs}</b> ${c.apertura ? 'dai saldi di apertura' : "dall'inizio dell'anno"}.` : '');
 }
 
 function fmtRatio(r) {
@@ -1340,25 +1464,38 @@ function fmtVal(v, fmt) {
   return fmtN(v, 2, '()', '×');
 }
 
+// Indici con una soglia di riferimento: barra con il segno della soglia (la stessa che decide i colori in ledger.js).
+const TRACKS = { ebitda_m: 0.2, corrente: 1.5, copertura: 6, struttura: 1, fissi: 0.5, dscr: 1.5, cop_int: 5, leva: 0.5 };
 function repInd(el, p, pp) {
   const ke = (app.state.cfg.ke ?? 12) / 100;
   const scorta = app.state.cfg.safetyCash || 0;
   const cur = app.ledger.ratios(p.from, p.to, { ke, scorta });
   const prev = pp ? app.ledger.ratios(pp.from, pp.to, { ke, scorta }) : null;
   let html = '', area = '';
+  if (scorta) {
+    const ic = app.ledger.investibleCash(p.to, scorta), i = cur.findIndex((r) => r.key === 'investibile');
+    const seg = [['saf', ic.investibile >= 0 ? ic.scorta : Math.max(0, ic.scorta + ic.investibile), 'Scorta'], ['', Math.max(0, ic.investibile), 'Disponibile'], ['out', ic.carte + ic.pending, ic.pending ? 'Carte e versamenti in corso' : 'Carte da addebitare']].filter((x) => x[1] > 0);
+    html += hero(esc(cur[i].label), ic.investibile, ic.investibile < 0 ? 'Sei sotto la scorta di sicurezza che hai deciso.' : '')
+      + `<div class="liq" aria-hidden="true">${seg.map(([c, v]) => `<div class="${c}" style="flex:${v} 1 0"></div>`).join('')}</div>
+      <div class="legend">${seg.map(([c, v, l]) => `<span><i class="${c}"></i>${l} ${fmtN(v / 100, 0)}</span>`).join('')}</div><button class="link small" data-how="${i}">Come si calcola</button>`;
+  }
   cur.forEach((r, i) => {
-    if (r.area !== area) { html += `${area ? '</div>' : ''}<h3 class="sec">${esc(r.area)}</h3><div class="ratios">`; area = r.area; }
-    const st = r.value == null ? '' : r.good && r.good(r.value) ? 'good' : r.warn && r.warn(r.value) ? 'warn' : '';
-    html += `<div class="ratio ${st}" data-how="${i}" role="button" tabindex="0" aria-label="${esc(r.label)}: come si calcola"><div class="r-head"><span class="r-label">${esc(r.label)}</span><span class="info" aria-hidden="true">i</span></div><div class="r-val">${fmtRatio(r)}</div>
-      ${prev ? `<div class="small muted">${yearOf(pp.to)}: ${fmtRatio(prev[i])}</div>` : ''}</div>`;
+    if (scorta && r.key === 'investibile') return;
+    if (r.area !== area) { html += `${area ? '</div>' : ''}<h2 class="sec">${esc(r.area)}</h2><div class="ratios">`; area = r.area; }
+    const ok = r.value != null && isFinite(r.value);
+    const st = !ok ? '' : r.good && r.good(r.value) ? 'good' : r.warn && r.warn(r.value) ? 'warn' : r.good ? 'mid' : '';
+    const th = TRACKS[r.key];
+    const tr = th && ok ? `<div class="r-tr" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, (r.value / (th * 2.5)) * 100)).toFixed(1)}%"></i><b style="left:40%"></b></div>` : '';
+    html += `<div class="ratio ${st} ${tr ? 'tr' : ''}" data-how="${i}" role="button" tabindex="0" aria-label="${esc(r.label)}, ${fmtRatio(r)}: come si calcola"><div class="r-head"><span class="r-label">${esc(r.label)}</span>${ICON_INFO}<span class="r-val">${fmtRatio(r)}</span></div>${tr}
+      <div class="r-foot"><span>${esc(r.formula)}</span>${prev ? `<span>${yearOf(pp.to)}: ${fmtRatio(prev[i])}</span>` : tr ? `<span>soglia ${fmtVal(th, r.fmt)}</span>` : ''}</div></div>`;
   });
   el.innerHTML = `${html}</div>
-    <p class="small muted">Verde e arancione indicano soglie prudenziali di riferimento, non regole. Gli indici sui flussi si riferiscono al periodo (riportati all'anno dove serve), quelli patrimoniali alla data scelta.</p>`;
+    <p class="rep-note">Le soglie sono riferimenti prudenziali, non regole: petrolio dalla parte giusta della soglia, ocra da tenere d'occhio. Gli indici sui flussi si riferiscono al periodo (riportati all'anno dove serve), quelli patrimoniali alla data scelta.</p>`;
   el.onclick = (e) => {
     const b = e.target.closest('[data-how]');
     if (b) howModal(cur[Number(b.dataset.how)], prev && prev[Number(b.dataset.how)], p, pp);
   };
-  el.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-how]')) { e.preventDefault(); e.target.click(); } };
+  el.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.ratio')) { e.preventDefault(); e.target.click(); } };
 }
 
 function howModal(r, pr, p, pp) {
@@ -1372,18 +1509,45 @@ function howModal(r, pr, p, pp) {
     <h3>Come leggerlo</h3><p>${esc(r.meaning)}</p>${r.scale ? `<p class="small muted">${esc(r.scale)}</p>` : ''}`);
 }
 
+// Ricavi e costi per mese, a coppie. Un tocco sul mese ne mostra i valori sopra il grafico.
+function drawMonths(box, all, sel) {
+  const first = all.findIndex((r) => r.ricavi || r.costi);
+  if (!box) return;
+  if (first < 0) { box.innerHTML = '<p class="muted">Nessun movimento nel periodo.</p>'; return; }
+  const rows = all.slice(first);
+  const cur = sel == null ? rows.length - 1 : sel;
+  const W = Math.round(Math.max(300, Math.min(900, box.clientWidth || 350))), H = 178, T = 18, B = 26, L = 44;
+  const hi = Math.max(1, ...rows.map((r) => Math.max(r.ricavi, r.costi)));
+  const raw = hi / 3, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw), top = Math.ceil(hi / step) * step;
+  const Y = (v) => T + (1 - Math.max(0, v) / top) * (H - T - B);
+  const slot = Math.min(84, (W - L) / rows.length), bw = Math.min(26, slot * 0.4);
+  let g = ''; for (let v = step; v <= top + 1; v += step) g += `<path class="gl" d="M0 ${Y(v).toFixed(1)}H${W}"/><text x="0" y="${(Y(v) - 4).toFixed(1)}">${fmtN(v / 100, 0)}</text>`;
+  const bars = rows.map((r, i) => {
+    const cx = L + slot * (i + 0.5), b = (v, x, c) => `<rect class="${c}" x="${x.toFixed(1)}" y="${Y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, H - B - Y(v)).toFixed(1)}"/>`;
+    return `<g class="m ${i === cur ? 'on' : ''}">${b(r.ricavi, cx - bw - 0.5, 'ri')}${b(r.costi, cx + 0.5, 'co')}<text class="${i === cur ? 'on' : ''}" x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${slot > 34 ? MONTHS[r.month] : MONTHS[r.month][0]}</text><rect class="hit" data-m="${i}" x="${(cx - slot / 2).toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${H}"/></g>`;
+  }).join('');
+  const r = rows[cur];
+  box.innerHTML = `<div class="mcap"><span class="d">${MESI[r.month]} ${r.from.slice(0, 4)}</span><div><b>${eur(r.ricavi)}</b><span class="i"><i></i>Ricavi</span></div><div><b>${eur(r.costi)}</b><span class="i"><i class="out"></i>Costi</span></div><div><b>${eur(r.ebitda)}</b><span class="i">EBITDA</span></div></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Ricavi e costi mensili">${g}${bars}<path class="ax" d="M0 ${H - B}H${W}"/></svg>`;
+  box.onclick = (e) => { const h = e.target.closest('[data-m]'); if (h) drawMonths(box, all, Number(h.dataset.m)); };
+}
+const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
+
 function repMesi(el, p) {
-  const rows = app.ledger.monthly(yearOf(p.from), p.to);
-  const max = Math.max(1, ...rows.map((r) => Math.max(r.ricavi, r.costi)));
+  const all = app.ledger.monthly(yearOf(p.from), p.to);
+  const first = all.findIndex((r) => r.ricavi || r.costi || r.netto);
+  const rows = first < 0 ? [] : all.slice(first);
   const tot = rows.reduce((a, r) => ({ ricavi: a.ricavi + r.ricavi, costi: a.costi + r.costi, ebitda: a.ebitda + r.ebitda, netto: a.netto + r.netto }), { ricavi: 0, costi: 0, ebitda: 0, netto: 0 });
-  el.innerHTML = `<div class="bars">${rows.map((r) => `<div class="bar-row"><span class="m">${MONTHS[r.month]}</span>
-      <div class="bar-col"><div class="bar in" style="width:${(r.ricavi / max) * 100}%"></div><div class="bar out" style="width:${(r.costi / max) * 100}%"></div></div>
-      <span class="num ${r.ebitda >= 0 ? 'in' : 'out'}">${eur(r.ebitda)}</span></div>`).join('')}</div>
-    <div class="legend small"><span><i class="sw in"></i>Ricavi totali</span><span><i class="sw out"></i>Costi totali</span><span>a destra: EBITDA del mese</span></div>
-    <table class="rep mesi"><thead><tr><th>Mese</th><th class="num">Ricavi</th><th class="num">Costi</th><th class="num">EBITDA</th><th class="num">EAT</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${MONTHS[r.month]}</td><td class="num">${num(r.ricavi)}</td><td class="num">${num(r.costi)}</td><td class="num">${num(r.ebitda)}</td><td class="num">${num(r.netto)}</td></tr>`).join('')}
-    <tr class="tot strong"><td>Totale</td><td class="num">${num(tot.ricavi)}</td><td class="num">${num(tot.costi)}</td><td class="num">${num(tot.ebitda)}</td><td class="num">${num(tot.netto)}</td></tr></tbody></table>
-    <p class="small muted">L'EAT include ammortamenti, gestione degli investimenti, oneri finanziari, rettifiche e imposte di ciascun mese.</p>`;
+  const n0 = (c) => fmtN(c / 100, 0);
+  el.innerHTML = `<section class="rsec" id="mch">${repHead('Ricavi e costi')}<div class="mchart"></div></section>
+    <section class="rsec">${repHead('Mese per mese')}<div style="height:8px"></div>
+    <table class="rep mesi"><thead><tr><th>euro</th><th class="num">Ricavi</th><th class="num">Costi</th><th class="num">EBITDA</th><th class="num">EAT</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${MESI[r.month]}</td><td class="num">${n0(r.ricavi)}</td><td class="num">${n0(r.costi)}</td><td class="num">${n0(r.ebitda)}</td><td class="num">${n0(r.netto)}</td></tr>`).join('')}
+    <tr class="tot"><td>Totale</td><td class="num">${n0(tot.ricavi)}</td><td class="num">${n0(tot.costi)}</td><td class="num">${n0(tot.ebitda)}</td><td class="num">${n0(tot.netto)}</td></tr></tbody></table>
+    <p class="rep-note">L'EAT include ammortamenti, gestione degli investimenti, oneri finanziari, rettifiche e imposte di ciascun mese.</p></section>`;
+  drawMonths($('#mch .mchart', el), all);
+  return rows.length ? hero('EBITDA medio al mese', Math.round(tot.ebitda / rows.length), rows.length > 1 ? `In media entrano <b>${n0(tot.ricavi / rows.length)} €</b> e ne escono <b>${n0(tot.costi / rows.length)} €</b> al mese.` : '') : '';
 }
 
 // ---------------- Conti ----------------
@@ -1394,13 +1558,16 @@ function viewConti(v) {
   const ytd = app.ledger.balances(yStart, t);
   const groups = Object.keys(GROUPS).filter((g) => !GROUPS[g].virtual)
     .sort((a, b) => Object.keys(TYPES).indexOf(GROUPS[a].type) - Object.keys(TYPES).indexOf(GROUPS[b].type) || GROUPS[a].order - GROUPS[b].order);
-  let html = `<section class="row wrap"><button class="btn primary" id="newacc">+ Nuovo conto o bene</button><button class="btn" id="opening">Saldi di apertura</button></section>`;
+  const sp = app.ledger.balanceSheet(t), n0 = (c) => fmtN(c / 100, 0, '()', ' €');
+  let html = `<h1 class="pt">Conti</h1>
+    <section class="stats"><div><div class="lbl">Attivo</div><div class="v">${n0(sp.totAttivo)}</div></div><div><div class="lbl">Debiti</div><div class="v">${n0(sp.totPassivo)}</div></div><div><div class="lbl">Patrimonio netto</div><div class="v">${n0(sp.pn.totale)}</div></div></section>
+    <section class="row wrap"><button class="btn primary" id="newacc">+ Nuovo conto o bene</button><button class="btn" id="opening">Saldi di apertura</button></section>`;
   let lastType = '';
   for (const g of groups) {
     const list = app.ledger.accountsAll().filter((a) => a.group === g && !a.virtual).sort((a, b) => (a.code || '').localeCompare(b.code || ''));
     if (!list.length) continue;
     const type = GROUPS[g].type;
-    if (type !== lastType) { html += `<h3 class="sec">${TYPES[type]}${['income', 'expense'].includes(type) ? ' · da inizio anno' : ' · oggi'}</h3>`; lastType = type; }
+    if (type !== lastType) { html += `<h2 class="sec">${TYPES[type]}${['income', 'expense'].includes(type) ? " dall'inizio dell'anno" : ''}</h2>`; lastType = type; }
     html += `<section class="card list"><div class="list-head">${esc(GROUPS[g].label)}</div>${list.map((a) => {
       const raw = ['income', 'expense'].includes(type) ? ytd.get(a.id) || 0 : bal.get(a.id) || 0;
       const shown = ['liability', 'equity', 'income'].includes(type) ? -raw : raw;
@@ -1612,7 +1779,7 @@ function viewAltro(v) {
   const years = yearsRange().slice().reverse();
   const lastB = lastBackup();
   const mode = localStorage.getItem(LS_RECEIPT) || (aiReady(ai) ? 'ai' : 'local');
-  v.innerHTML = `
+  v.innerHTML = `<h1 class="pt">Impostazioni</h1><div class="altro">
   <section class="card"><h2>Esercizi</h2>
     ${years.map((y) => {
       const rec = app.state.years.get(String(y));
@@ -1690,7 +1857,7 @@ function viewAltro(v) {
     <p class="small muted">Elimina tutte le registrazioni (saldi di apertura compresi) e gli esercizi chiusi, su tutti i dispositivi collegati. Restano conti, categorie, fonti di importazione, regole imparate, password e database. Prima viene salvato un backup.</p>
     <div class="actions wrap"><button class="btn danger" data-reset>Elimina tutte le registrazioni</button></div>
   </section>
-  <p class="center small muted">The Ledger ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
+  </div><p class="center small muted">The Ledger ${VERSION} · i tuoi dati, il tuo codice<br><button class="link small" data-update>Cerca aggiornamenti</button></p>`;
 
   // Esercizi
   v.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closingWizard(Number(b.dataset.close))));

@@ -103,6 +103,10 @@ conto corrente e contanti − carte di credito da addebitare + liquidità sul co
 
 Non è un fondo del bilancio (non è un debito): è un indicatore, e non cambia lo stato patrimoniale.
 
+## Conto economico: due viste
+
+Nel conto economico riclassificato scegli tra **% sui ricavi** (ogni voce come quota dei ricavi: la riga EBITDA è l'EBITDA margin) e **Cascata** (ogni barra parte da dove finisce quella sopra, collegata da un raccordo). La scelta resta memorizzata sul dispositivo. Con il confronto con l'anno prima, la cascata mostra gli importi in euro interi.
+
 ## Come funziona la contabilità
 
 **Partita doppia.** Ogni movimento è una scrittura con dare e avere, sempre in pareggio. Per questo i tre prospetti tornano sempre tra loro.
