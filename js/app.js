@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -489,11 +489,11 @@ async function enter() {
 // ---------------- Collegamento con The Portfolio ----------------
 // Quadratura: dal valore dei titoli in The Portfolio al conto Azioni dello stato patrimoniale.
 function pfCheck(st) {
-  const sec = Math.round(st.val.sec * 100), cash = Math.round(st.val.cash * 100), other = st.book - sec - cash + st.pending;
+  const sec = Math.round(st.val.sec * 100), cash = Math.round(st.val.cash * 100), other = st.book - sec - cash;
   const r = (l, v, c = '') => `<tr class="${c}"><td>${l}</td><td class="num">${eur(v)}</td></tr>`;
   return `<h3>Quadratura con The Portfolio</h3><table class="mini"><tbody>
     ${r(`Titoli alla chiusura del ${fdate(st.val.d)}`, sec)}${r('Liquidità su DEGIRO', cash)}
-    ${st.pending ? r('Versamenti non ancora importati dalla banca', -st.pending) : ''}${other ? r('Movimenti dopo quella data', other) : ''}
+    ${other ? r('Movimenti dopo quella data', other) : ''}
     ${r(`${esc(app.ledger.account(Ledger.feed.acc).name)} nello stato patrimoniale`, st.book, 'strong')}</tbody></table>
     <p class="small muted">The Portfolio mostra in grande i soli titoli, al prezzo del momento: tra una chiusura e l'altra può differire. La riserva di valutazione è già dentro questo valore, quindi non va sommata.</p>
     ${st.debitoTax || st.latente ? `<table class="mini"><tbody>${st.debitoTax ? r('Imposte su titoli da pagare (debito)', st.debitoTax) : ''}${st.latente ? r('Tasse stimate se vendessi tutto (solo nella PFN)', st.latente) : ''}</tbody></table>` : ''}`;
@@ -522,9 +522,9 @@ function pfSection() {
     </tbody></table>
     ${st.val ? pfCheck(st) : ''}
     <p class="small muted">Dal ${fdate(st.open)} (saldi di apertura) a oggi. ${st.val ? '' : 'Nessuna valutazione di mercato ancora: apri The Portfolio con i prezzi aggiornati.'}</p>
-    ${st.pending > 50 ? `<p class="small warn-text">Versamenti su DEGIRO non ancora importati dall'estratto conto della banca: ${n(st.pending)}. Il patrimonio è giusto; il conto dei titoli si allinea quando importi la banca.</p>` : ''}`
+    ${st.pending > 50 ? `<p class="small warn-text">Versamenti su DEGIRO non ancora importati dall'estratto conto della banca: ${n(st.pending)}. Sono già nel conto dei titoli e già tolti dalla liquidità, in una riga a parte che sparisce quando importi la banca: non registrarli a mano.</p>` : ''}`
     : on ? '<p class="small muted">Inserisci prima i saldi di apertura: i dati di The Portfolio entrano dalla loro data.</p>' : ''}
-    <p class="small muted">I dividendi, le plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), i costi del broker, le ritenute e le imposte italiane che maturano vanno nel conto economico (le imposte restano un debito fino all'F24 dell'anno dopo); la differenza tra valore di mercato e valore contabile va nella riserva di valutazione del patrimonio netto, così l'EAT non oscilla con la borsa. I versamenti restano quelli importati dalla banca. Non registrare a mano dividendi o valutazioni dei titoli, per non contarli due volte.</p>
+    <p class="small muted">I dividendi, le plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), i costi del broker, le ritenute e le imposte italiane che maturano vanno nel conto economico (le imposte restano un debito fino all'F24 dell'anno dopo); la differenza tra valore di mercato e valore contabile va nella riserva di valutazione del patrimonio netto, così l'EAT non oscilla con la borsa. Non registrare a mano versamenti, dividendi o valutazioni dei titoli, per non contarli due volte.</p>
     <div class="actions"><span class="small muted grow">${app.pfChecked ? 'Letti ' + ago(app.pfChecked) + (f.sources.length ? ' · ' + f.sources.join(' e ') : '') : ''}</span><button class="btn" data-pf-refresh>Aggiorna ora</button></div>
   </section>`;
 }
@@ -1584,7 +1584,7 @@ function viewConti(v) {
       const raw = ['income', 'expense'].includes(type) ? ytd.get(a.id) || 0 : bal.get(a.id) || 0;
       const shown = ['liability', 'equity', 'income'].includes(type) ? -raw : raw;
       return `<button class="list-row ${a.archived ? 'archived' : ''}" data-acc="${a.id}"><span>${esc(a.name)}<span class="small muted">${a.depr ? ` · ammortamento ${a.depr.years} anni` : ''}${a.fixed ? ' · fisso' : ''}${a.archived ? ' · archiviato' : ''}</span></span><span class="num">${eur(shown)}</span></button>`;
-    }).join('')}</section>`;
+    }).join('')}${g === 'liquidita' && bal.get('pf_via') ? `<div class="list-row"><span>${esc(app.ledger.account('pf_via').name)}</span><span class="num">${eur(bal.get('pf_via'))}</span></div>` : ''}</section>`;
   }
   v.innerHTML = html;
   $('#newacc').onclick = () => accountForm(null);

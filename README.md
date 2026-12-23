@@ -91,10 +91,10 @@ Se usi The Portfolio, il bilancio prende da lì i dati dei titoli, senza inserim
 - **Conto economico** (gestione degli investimenti): dividendi lordi, plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), costi del broker; le ritenute estere tra le imposte. Ognuno alla sua data, dai saldi di apertura in poi.
 - **Patrimonio netto**: la differenza tra valore di mercato (titoli + liquidità sul conto del broker) e valore contabile va nella *Riserva di valutazione titoli*, così l'EAT non oscilla con la borsa.
 - **Valutazione a fine giornata**: si usano i prezzi di chiusura dell'ultimo giorno di borsa concluso, pubblicati da The Portfolio quando lo apri.
-- **Versamenti**: restano quelli importati dall'estratto conto della banca (giroconto verso il conto dei titoli). Se un versamento su DEGIRO non è ancora stato importato, Altro lo segnala; il patrimonio resta giusto.
+- **Versamenti**: il conto dei titoli mostra sempre l'intero valore del conto DEGIRO. Se un versamento non è ancora stato importato dalla banca, la liquidità si riduce in una riga a parte («Versamenti a DEGIRO non ancora importati dalla banca»), che si azzera quando importi l'estratto conto. Non registrarlo a mano.
 - **Imposte italiane**: il 26% su plusvalenze (tolte le minusvalenze compensabili) e dividendi, calcolato da The Portfolio, entra tra le imposte quando matura e resta in «Debiti tributari su titoli» fino all'F24 dell'anno dopo. Quando importi quell'F24 l'app propone di chiudere il debito: controlla che riguardi davvero i titoli. A fine anno la differenza tra stima e pagato passa in conto economico. È una stima: l'importo definitivo lo fissa la dichiarazione.
 - **Tasse sulla vendita ipotetica**: quelle che pagheresti vendendo tutto non sono un debito; riducono solo la PFN, in una riga a parte.
-- **Quadratura** (Altro → The Portfolio): titoli alla chiusura + liquidità su DEGIRO − versamenti non ancora importati = conto dei titoli. La riserva di valutazione è già compresa in quel valore e non va sommata.
+- **Quadratura** (Altro → The Portfolio): titoli alla chiusura + liquidità su DEGIRO = conto dei titoli. La riserva di valutazione è già compresa in quel valore e non va sommata.
 
 The Ledger legge e basta: i dati arrivano dall'archivio di The Portfolio sullo stesso dispositivo o dal database (tabella `portfolio_records`). Non registrare a mano dividendi o valutazioni del conto titoli, per non contarli due volte.
 

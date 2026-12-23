@@ -106,6 +106,7 @@ export const VIRTUAL_ACCOUNTS = [
   { id: 'pf_imp', code: '6430', name: 'Imposte su plusvalenze e dividendi', type: 'expense', group: 'imposte', virtual: true },
   { id: 'pf_tax', code: '2290', name: 'Debiti tributari su titoli', type: 'liability', group: 'debiti_breve', virtual: true },
   { id: 'pf_pn', code: '3110', name: 'Imposte su titoli maturate prima dell\'apertura', type: 'equity', group: 'patrimonio', virtual: true },
+  { id: 'pf_via', code: '1790', name: 'Versamenti a DEGIRO non ancora importati dalla banca', type: 'asset', group: 'liquidita', virtual: true },
   { id: 'pf_ris', code: '3200', name: 'Riserva di valutazione titoli', type: 'equity', group: 'riserve', virtual: true },
 ];
 
@@ -338,12 +339,12 @@ export class Ledger {
       else if (e.k === 'int') push(e.d, this._pfAcc('int'), toCents(e.amt), e.n || 'Interessi', 'int');
       else if (e.k === 'dep') dep += toCents(e.amt);
     }
+    const isTransfer = (p) => p.entry.source !== 'apertura' && p.entry.lines && p.entry.lines.length > 1
+      && p.entry.lines.every((l) => l.acc === A || (this.account(l.acc) || {}).group === 'liquidita');
     // Valutazione: l'ultima disponibile entro la data richiesta.
     const v = this.portfolioValue(asOf);
     if (v) {
       const upTo = (list, pred) => list.filter((p) => p.acc === A && p.date <= v.d && (!pred || pred(p))).reduce((t, p) => t + p.amt, 0);
-      const isTransfer = (p) => p.entry.source !== 'apertura' && p.entry.lines && p.entry.lines.length > 1
-        && p.entry.lines.every((l) => l.acc === A || (this.account(l.acc) || {}).group === 'liquidita');
       const realBook = upTo(real);
       const transfers = upTo(real, (p) => !p.virtual && isTransfer(p));
       const depTo = (f.events || []).filter((e) => e.k === 'dep' && e.d >= open && e.d <= v.d).reduce((t, e) => t + toCents(e.amt), 0);
@@ -351,6 +352,13 @@ export class Ledger {
       const market = toCents(v.sec) + toCents(v.cash);
       const plug = market - (realBook - transfers) - depTo - auto;
       push(v.d, 'pf_ris', plug, 'Valutazione dei titoli al valore di mercato', 'val');
+    }
+    // Versamenti: il conto dei titoli segue il broker. Finché la banca non è importata, la contropartita riduce la liquidità
+    // in un conto a parte («pf_via»), che si azzera da solo quando arriva il giroconto dell'estratto conto.
+    const deps = (f.events || []).filter((e) => e.k === 'dep' && e.d >= open);
+    if (deps.length) {
+      for (const e of deps) if (e.d <= asOf) push(e.d, 'pf_via', toCents(e.amt), 'Versamento a DEGIRO', 'via');
+      for (const p of real) if (p.acc === A && !p.virtual && isTransfer(p)) push(p.date, 'pf_via', -p.amt, 'Versamento a DEGIRO importato dalla banca', 'via');
     }
     this._pfInfo = { asOf, dep };
     return res;
@@ -563,6 +571,11 @@ export class Ledger {
         const m = flows[cls === 'cash' ? 'op' : cls];
         m.set(l.acc, (m.get(l.acc) || 0) + flow);
       }
+    }
+    // Versamenti al broker non ancora importati dalla banca: sono già usciti dalla liquidità.
+    for (const p of this.postings(to)) {
+      if (p.acc !== 'pf_via' || p.date < from) continue;
+      flows.inv.set(Ledger.feed.acc, (flows.inv.get(Ledger.feed.acc) || 0) + p.amt);
     }
     const dayBefore = ymd(new Date(parseYmd(from).getTime() - 86400000));
     const liq = (d) => this.accountsAll().filter((a) => a.group === 'liquidita').reduce((s, a) => s + this.balanceOf(a.id, d), 0);
