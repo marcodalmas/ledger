@@ -83,6 +83,9 @@ export function riclOf(a) {
 
 // Classificazione finanziaria dell'attivo: corrente se liquidabile entro 12 mesi.
 export const isCurrentAsset = (a) => (a.current != null ? !!a.current : ['liquidita', 'crediti', 'risconti'].includes(a.group));
+// Investimento vendibile in ogni momento (azioni, ETF, obbligazioni): entra nella PFN anche se lo tieni a lungo.
+// Fondi pensione e TFR no, salvo diversa indicazione nel conto.
+export const isLiquidInvestment = (a) => a.group === 'investimenti' && (a.liquid != null ? !!a.liquid : !!a.current || !/pension|previden|\btfr\b/i.test(a.name || ''));
 
 // Schema dello stato patrimoniale civilistico (art. 2424 c.c.).
 export const SP_SCHEMA = {
@@ -629,14 +632,17 @@ export class Ledger {
     const totCorr = sum(corrente), totNonCorr = sum(nonCorrente), totBreve = sum(breve), totLungo = sum(lungo);
     const liquidita = sum(corrente.filter((r) => r.acc.group === 'liquidita'));
     const invCorr = sum(corrente.filter((r) => r.acc.group === 'investimenti'));
+    const invLiq = sum([...corrente, ...nonCorrente].filter((r) => isLiquidInvestment(r.acc)));
     const debitiFin = totBreve + totLungo;
     return {
       asOf, corrente, nonCorrente, breve, lungo, pn: sp.pn,
       totCorr, totNonCorr, totAttivo: totCorr + totNonCorr, totBreve, totLungo, totPassivo: totBreve + totLungo,
       ccn: totCorr - totBreve,
       margineStruttura: sp.pn.totale - totNonCorr,
-      pfn: liquidita + invCorr - debitiFin, // positiva = cassa netta, negativa = debito netto
-      invCorr,
+      pfn: liquidita + invLiq - debitiFin, // positiva = cassa netta, negativa = debito netto
+      // Debito netto per il capitale investito (ROIC, EVA): i titoli restano capitale investito, perché il loro rendimento è nel NOPAT.
+      debitoCin: debitiFin - liquidita - invCorr,
+      invCorr, invLiq,
       liquidita, quadra: sp.quadra,
     };
   }
@@ -660,16 +666,17 @@ export class Ledger {
     const pnAvg = avg(pnStart, s.pn.totale);
     const attStart = s0 ? s0.totAttivo : s.totAttivo;
     const attAvg = avg(attStart, s.totAttivo);
-    // Capitale investito netto = patrimonio netto + debito netto (= PN − PFN).
+    // Capitale investito netto = patrimonio netto + debiti − liquidità (titoli compresi: il loro rendimento è nel NOPAT).
     const debt = -s.pfn; // debito netto (positivo se ci sono più debiti che liquidità)
-    const cinEnd = s.pn.totale + debt;
-    const cinStart = s0 ? s0.pn.totale - s0.pfn : cinEnd;
+    const debtCin = s.debitoCin;
+    const cinEnd = s.pn.totale + debtCin;
+    const cinStart = s0 ? s0.pn.totale + s0.debitoCin : cinEnd;
     const cinAvg = avg(cinStart, cinEnd);
     const nopat = r.ebit + r.patr.total - r.imp.total;
     const debitiLordi = s.totPassivo;
     const kd = div(ann(r.oneri.total), debitiLordi);
-    const wE = debt > 0 ? div(s.pn.totale, cinEnd) : 1;
-    const wD = debt > 0 ? div(debt, cinEnd) : 0;
+    const wE = debtCin > 0 ? div(s.pn.totale, cinEnd) : 1;
+    const wD = debtCin > 0 ? div(debtCin, cinEnd) : 0;
     const wacc = ke * (wE || 0) + (kd || 0) * (wD || 0);
     const eva = ann(nopat) - Math.round(wacc * cinAvg);
     const interestPaid = -cf.op.rows.filter((x) => x.acc && riclOf(x.acc) === 'FIN').reduce((t, x) => t + x.amount, 0);
@@ -698,7 +705,7 @@ export class Ledger {
         formula: '(EBIT + Gestione degli investimenti) annualizzati ÷ Totale attivo medio', parts: [E('EBIT', r.ebit), E('Gestione degli investimenti', r.patr.total), E('Somma annualizzata', ann(r.ebit + r.patr.total)), E('Totale attivo medio', attAvg)],
         meaning: 'Quanto rende l\'insieme di ciò che possiedi, prima di oneri finanziari e imposte. Casa e auto pesano sull\'attivo senza produrre ricavi.', note: A },
       { area: 'Redditività', key: 'roic', label: 'ROIC', value: div(ann(nopat), cinAvg), fmt: 'pct',
-        formula: 'NOPAT annualizzato ÷ Capitale investito netto medio', parts: [E('EBIT', r.ebit), E('+ Gestione degli investimenti', r.patr.total), E('− Imposte sul reddito', -r.imp.total), E('= NOPAT del periodo', nopat), E('NOPAT annualizzato', ann(nopat)), E('Capitale investito netto (PN − PFN) medio', cinAvg)],
+        formula: 'NOPAT annualizzato ÷ Capitale investito netto medio', parts: [E('EBIT', r.ebit), E('+ Gestione degli investimenti', r.patr.total), E('− Imposte sul reddito', -r.imp.total), E('= NOPAT del periodo', nopat), E('NOPAT annualizzato', ann(nopat)), E('Capitale investito netto (PN + debiti − liquidità) medio', cinAvg)],
         meaning: 'Il rendimento di tutto il capitale impiegato, comunque finanziato (con mezzi propri o a debito). Le rettifiche di valore non realizzate sono escluse. Lo stipendio è già netto, quindi le imposte sono solo quelle pagate direttamente.', note: A },
       { area: 'Redditività', key: 'eva', label: 'EVA', value: eva / 100, fmt: 'eur',
         formula: 'NOPAT annualizzato − WACC × Capitale investito netto medio', parts: [E('NOPAT annualizzato', ann(nopat)), P('Costo del capitale proprio (Ke)', ke), P('Costo del debito (Kd = interessi ÷ debiti)', kd || 0), P('Peso del capitale proprio', wE || 0), P('Peso del debito netto', wD || 0), P('WACC', wacc), E('Capitale investito netto medio', cinAvg), E('Costo del capitale (WACC × capitale)', Math.round(wacc * cinAvg)), E('EVA', eva)],
@@ -723,10 +730,10 @@ export class Ledger {
         formula: 'Flusso della gestione corrente + Flusso degli investimenti + Interessi pagati', parts: [E('A. Flusso della gestione corrente', cf.op.total), E('B. Flusso degli investimenti', cf.inv.total), E('+ Interessi pagati', interestPaid), E('= FCFF del periodo', fcff)],
         meaning: 'La cassa generata nel periodo, dopo spese e investimenti e prima di pagare i debiti. È preso dal rendiconto finanziario.', good: (v) => v > 0, warn: (v) => v < 0 },
       { area: 'Cassa e debito', key: 'pfn', label: 'PFN', value: s.pfn / 100, fmt: 'eur',
-        formula: 'Liquidità + Investimenti liquidabili − Debiti finanziari', parts: [E('Liquidità', s.liquidita), E('+ Investimenti liquidabili', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('− Passività a lungo termine', -s.totLungo), E('= PFN', s.pfn)],
-        meaning: 'Positiva: hai più liquidità che debiti (cassa netta). Negativa, tra parentesi: hai più debiti che liquidità (debito netto).', good: (v) => v >= 0 },
+        formula: 'Liquidità + Titoli vendibili − Debiti finanziari', parts: [E('Liquidità', s.liquidita), E('+ Titoli vendibili, al valore di bilancio', s.invLiq), E('− Passività a breve termine', -s.totBreve), E('− Passività a lungo termine', -s.totLungo), E('= PFN', s.pfn)],
+        meaning: 'Positiva: vendendo i titoli e usando la liquidità ripagheresti tutti i debiti (cassa netta). Negativa, tra parentesi: resterebbe un debito netto. Il fondo pensione non conta, perché non puoi venderlo quando vuoi.', good: (v) => v >= 0 },
       { area: 'Cassa e debito', key: 'pfn_breve', label: 'PFN a breve', value: pfnBreve / 100, fmt: 'eur',
-        formula: 'Liquidità + Investimenti liquidabili − Passività a breve termine', parts: [E('Liquidità', s.liquidita), E('+ Investimenti liquidabili', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('= PFN a breve', pfnBreve)],
+        formula: 'Liquidità + Investimenti nell\'attivo corrente − Passività a breve termine', parts: [E('Liquidità', s.liquidita), E('+ Investimenti nell\'attivo corrente', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('= PFN a breve', pfnBreve)],
         meaning: 'Se è positiva, la liquidità copre già tutti i debiti da pagare entro 12 mesi; se è negativa, non basta.', good: (v) => v >= 0, warn: (v) => v < 0 },
       { area: 'Cassa e debito', key: 'pfn_fcff', label: 'PFN / FCFF', value: debt <= 0 ? 0 : fcff > 0 ? div(debt, ann(fcff)) : null, fmt: 'anni',
         formula: 'Debito netto (PFN cambiata di segno) ÷ FCFF annualizzato', parts: [E('PFN', s.pfn), E('Debito netto', Math.max(0, debt)), E('FCFF annualizzato', ann(fcff))],

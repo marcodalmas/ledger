@@ -107,7 +107,7 @@ Non è un fondo del bilancio (non è un debito): è un indicatore, e non cambia 
 
 ## Conto economico: due viste
 
-Nel conto economico riclassificato scegli tra **% sui ricavi** (ogni voce come quota dei ricavi: la riga EBITDA è l'EBITDA margin) e **Cascata** (ogni barra parte da dove finisce quella sopra, collegata da un raccordo). La scelta resta memorizzata sul dispositivo. Con il confronto con l'anno prima, la cascata mostra gli importi in euro interi.
+Nel conto economico riclassificato scegli tra **% sui ricavi** (ogni voce come quota dei ricavi: la riga EBITDA è l'EBITDA margin) e **Cascata** (ogni barra parte da dove finisce quella sopra). La scelta resta memorizzata sul dispositivo. Con il confronto con l'anno prima, la cascata mostra gli importi in euro interi.
 
 ## Come funziona la contabilità
 
@@ -164,7 +164,7 @@ Sotto trovi i margini: capitale circolante netto, margine di struttura e posizio
 
 L'EVA usa un costo del capitale proprio del 12%, modificabile in Altro → Preferenze.
 
-**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia. La PFN è liquidità più investimenti liquidabili meno debiti finanziari: positiva = cassa netta, negativa = debito netto.
+**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia. La PFN è liquidità più titoli vendibili (azioni sì, fondo pensione no; si cambia nel singolo conto) meno debiti finanziari. La PFN a breve non conta i titoli, a meno che il conto sia segnato come attivo corrente. PFN positiva = cassa netta, negativa = debito netto.
 
 **Aspetto.** Di default l'app è chiara dall'alba al tramonto e scura di notte, con orari calcolati per il centro Italia. In Altro → Aspetto puoi scegliere invece di seguire iPhone/Mac, o un tema sempre chiaro o sempre scuro.
 

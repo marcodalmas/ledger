@@ -2,7 +2,7 @@
 import {
   GROUPS, TYPES, Ledger, defaultAccounts, makeEntry, validateEntry, expense, income, transfer, installment,
   openingLines, valuationLines, toCents, today, yearOf, ymd, parseYmd, pad, minDate,
-  CEE, CEE_INCOME, CEE_EXPENSE, SP_SCHEMA, ceeOf, areaOf, isCurrentAsset,
+  CEE, CEE_INCOME, CEE_EXPENSE, SP_SCHEMA, ceeOf, areaOf, isCurrentAsset, isLiquidInvestment,
 } from './ledger.js';
 import { parseText, parseReceipt, toNumber } from './parse.js';
 import { Store, decryptJSON } from './store.js';
@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '2.0.0';
+const VERSION = '2.0.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1174,13 +1174,13 @@ function subRows(has, rowsCur, rowsPrev, sign = 1) {
 
 // ---- Tabella a cascata ----
 // Ogni riga è { t: 'flow' (si somma al progressivo) | 'grp' (totale di un gruppo, seguito dalle sue voci) | 'res' (risultato), cur, … }.
-// La barra di una voce parte da dove finisce quella sopra; un raccordo verticale le collega.
+// La barra di una voce parte da dove finisce quella sopra.
 function cascadeCells(items) {
   let run = 0; const pos = [0];
   for (const it of items) {
-    if (it.t === 'res') { it.a = 0; it.b = it.cur; it.top = run; run = it.cur; it.bot = run; }
-    else if (it.t === 'grp') { it.a = run; it.b = run + it.cur; it.top = run; it.bot = run; }
-    else { it.a = run; it.b = run + it.cur; it.top = run; run = it.b; it.bot = run; }
+    if (it.t === 'res') { it.a = 0; it.b = it.cur; run = it.cur; }
+    else if (it.t === 'grp') { it.a = run; it.b = run + it.cur; }
+    else { it.a = run; it.b = run + it.cur; run = it.b; }
     pos.push(it.a, it.b);
   }
   let lo = Math.min(...pos), hi = Math.max(...pos);
@@ -1195,12 +1195,12 @@ function cascadeCells(items) {
   // In testa solo lo zero e l'ultima tacca che ci sta: di più, su iPhone, si sovrapporrebbero.
   const lastT = [...ticks].reverse().find((v) => (v - lo) / (hi - lo) <= 0.86) || 0;
   const headCell = `<th class="wf"><div class="wfi"><i class="tk ${lo < 0 ? '' : 'z'}" style="left:${X(0)}">0</i>${lastT ? `<i class="tk" style="left:${X(lastT)}">${tick(lastT)}</i>` : ''}</div></th>`;
-  const cell = (it, i) => {
+  const cell = (it) => {
     const l = Math.min(it.a, it.b), w = Math.abs(it.b - it.a);
     const cls = it.t === 'res' ? '' : it.t === 'grp' ? 'grp' : it.first ? '' : it.cur < 0 ? 'out' : 'add';
-    return `<td class="wf"><div class="wfi" aria-hidden="true">${grid}${i ? `<i class="k t" style="left:${X(it.top)}"></i>` : ''}${i < items.length - 1 ? `<i class="k d" style="left:${X(it.bot)}"></i>` : ''}<i class="b ${cls}" style="left:${X(l)};width:${((w / (hi - lo)) * 100).toFixed(2)}%"></i></div></td>`;
+    return `<td class="wf"><div class="wfi" aria-hidden="true">${grid}${w ? `<i class="b ${cls}" style="left:${X(l)};width:${((w / (hi - lo)) * 100).toFixed(2)}%"></i>` : ''}</div></td>`;
   };
-  const pass = (it) => `<td class="wf"><div class="wfi" aria-hidden="true">${grid}<i class="k p" style="left:${X(it.bot)}"></i></div></td>`;
+  const pass = () => `<td class="wf"><div class="wfi" aria-hidden="true">${grid}</div></td>`;
   return { headCell, cell, pass };
 }
 const ceView = () => (localStorage.getItem('bp.ceView') === 'cascata' ? 'cascata' : 'pct');
@@ -1239,7 +1239,7 @@ function repCERicl(el, p, pp) {
   // Incidenza sui ricavi: i costi si leggono come quota (20,4), non come numero negativo.
   const pc = (v, cost) => `<td class="num pc">${c.ric.total > 0 ? fmtN(((cost ? -v : v) / c.ric.total) * 100, 1) : '—'}</td>`;
   const body = items.map((it, i) => {
-    const mid = casc ? W.cell(it, i) : pc(it.cur, it.t === 'grp' || (it.t === 'flow' && it.sign < 0));
+    const mid = casc ? W.cell(it) : pc(it.cur, it.t === 'grp' || (it.t === 'flow' && it.sign < 0));
     if (it.t === 'res') return `<tr class="${it.final ? 'f' : 'r'}"><td>${it.label}</td>${mid}${cc(it.cur, it.prev, has)}</tr>`;
     if (it.t === 'grp') return `<tr class="lead"><td>${it.label}</td>${mid}${cc(it.cur, it.prev, has)}</tr>`;
     const open = app.expandAll || app.open.has(it.key);
@@ -1251,15 +1251,13 @@ function repCERicl(el, p, pp) {
   el.innerHTML = `<section class="rsec">${repHead('Conto economico', schemaLink())}
     <div class="rbar"><div class="sw2" role="group" aria-label="Vista della tabella"><button data-view="pct" class="${casc ? '' : 'on'}" aria-pressed="${!casc}">% sui ricavi</button><button data-view="cascata" class="${casc ? 'on' : ''}" aria-pressed="${casc}">Cascata</button></div>${expandLink()}</div>
     <table class="rep ricl ${casc ? 'casc' : ''} ${has ? 'cmp' : ''}"><thead><tr><th>Riclassificato</th>${casc ? W.headCell : '<th class="num">% ricavi</th>'}<th class="num">${has ? yearOf(p.to) : 'euro'}</th>${has ? `<th class="num">${yearOf(pp.to)}</th>` : ''}</tr></thead><tbody>${body}</tbody></table>
-    ${casc ? `<div class="legend"><span><i></i>Ricavi e risultati</span><span><i class="out"></i>Costi</span><span><i class="add"></i>Si aggiunge</span></div>
-      <p class="rep-note">Ogni barra parte da dove finisce quella sopra: i costi tolgono verso sinistra, i risultati (EBITDA, EBIT, EBT, EAT) mostrano quello che resta a quel punto.</p>` : ''}</section>
+    ${casc ? `<div class="legend"><span><i></i>Ricavi e risultati</span><span><i class="out"></i>Costi</span><span><i class="add"></i>Si aggiunge</span></div>` : ''}</section>
     <section class="rsec">${repHead('Autofinanziamento')}<div style="height:8px"></div>
     <table class="rep ${has ? 'cmp' : ''}">${head(p, has ? pp : null)}<tbody>
       <tr><td>EAT</td>${cols(c.netto, o && o.netto, has)}</tr>
       <tr><td>Poste non monetarie</td>${cols(c.nonMon, o && o.nonMon, has)}</tr>
       <tr class="f"><td>Autofinanziamento</td>${cols(c.autofin, o && o.autofin, has)}</tr></tbody></table></section>
-    <section class="rsec" id="mch">${repHead('Ricavi e costi, mese per mese')}<div class="mchart"></div></section>
-    <p class="rep-note">Tocca una voce per vedere le categorie che la compongono, poi una categoria per i movimenti. Gestione degli investimenti: affitti, dividendi, interessi attivi e plusvalenze, al netto dei costi e degli ammortamenti degli immobili a reddito. Rettifiche di valore: rivalutazioni e svalutazioni non realizzate. L'autofinanziamento è l'EAT più i costi che non sono uscite di denaro.</p>`;
+    <section class="rsec" id="mch">${repHead('Ricavi e costi, mese per mese')}<div class="mchart"></div></section>`;
   drawMonths($('#mch .mchart', el), app.ledger.monthly(yearOf(p.from), p.to));
   return hero("EAT, risultato dell'esercizio", c.netto, text);
 }
@@ -1366,7 +1364,7 @@ function repSPRicl(el, p, pp) {
     <section class="rsec">${repHead('Margini')}<div style="height:8px"></div><table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${margin('Capitale circolante netto', s.ccn, o && o.ccn, 'Attivo corrente meno passività a breve termine')}
       ${margin('Margine di struttura', s.margineStruttura, o && o.margineStruttura, 'Patrimonio netto meno attivo non corrente')}
-      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e investimenti liquidabili meno debiti finanziari (negativa = debito netto)')}
+      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e titoli vendibili meno debiti finanziari (negativa = debito netto)')}
     </tbody></table></section>
     ${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}.</p>` : ''}
     <p class="rep-note">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;
@@ -1433,7 +1431,7 @@ function repRF(el, p, pp) {
   };
   el.innerHTML = `<section class="rsec">${repHead('Da dove viene la variazione')}<div style="height:10px"></div>
     <table class="rep casc ${has ? 'cmp' : ''}"><thead><tr><th></th>${W.headCell}<th class="num">${has ? yearOf(p.to) : 'euro'}</th>${has ? `<th class="num">${yearOf(pp.to)}</th>` : ''}</tr></thead><tbody>
-    ${items.map((it, i) => `<tr class="${it.t === 'res' ? 'f' : it.lead ? 'lead' : ''}"><td>${it.label}</td>${W.cell(it, i)}${(has ? cols0 : cols)(it.cur, it.prev, has)}</tr>`).join('')}</tbody></table>
+    ${items.map((it, i) => `<tr class="${it.t === 'res' ? 'f' : it.lead ? 'lead' : ''}"><td>${it.label}</td>${W.cell(it)}${(has ? cols0 : cols)(it.cur, it.prev, has)}</tr>`).join('')}</tbody></table>
     <div class="legend"><span><i></i>Liquidità</span><span><i class="add"></i>Entrate nette</span><span><i class="out"></i>Uscite nette</span></div></section>
     <section class="rsec">${repHead('Rendiconto finanziario')}<div style="height:8px"></div>
     <table class="rep ${has ? 'cmp' : ''}">${head(p, pp)}<tbody>
@@ -1596,6 +1594,7 @@ function accountForm(acc) {
     <label data-show="cee">Voce del conto economico (civilistico)<select name="cee"></select></label>
     <label data-show="area">Area di gestione (riclassificato)<select name="area"><option value="corr">Gestione corrente (lavoro e vita quotidiana)</option><option value="patr" ${areaOf(a) === 'patr' ? 'selected' : ''}>Gestione degli investimenti (a reddito)</option></select></label>
     <label class="check" data-show="cur"><input type="checkbox" name="current" ${isCurrentAsset(a) ? 'checked' : ''}> Attivo corrente (liquidabile entro 12 mesi)</label>
+    <label class="check" data-show="liq"><input type="checkbox" name="liquid" ${isLiquidInvestment({ ...a, group: 'investimenti' }) ? 'checked' : ''}> Vendibile in ogni momento (entra nella PFN)</label>
     <label data-show="short">Quota capitale da rimborsare entro 12 mesi (€)<input name="short" inputmode="decimal" value="${a.shortTerm != null ? inputNum(a.shortTerm) : ''}" placeholder="vuoto = stima automatica dalle rate"></label>
     <label data-show="kw">Parole chiave per il riconoscimento<input name="kw" value="${esc([...(a.keywords || []), ...(a.userKeywords || [])].join(', '))}" placeholder="separate da virgola"></label>
     ${isNew ? `<div data-show="bs" class="grid2"><label>Saldo o valore iniziale (€)<input name="opening" inputmode="decimal" placeholder="0,00"></label><label>Alla data<input type="date" name="odate" value="${today()}"></label></div>
@@ -1612,7 +1611,7 @@ function accountForm(acc) {
       const k = x.dataset.show;
       x.hidden = !((k === 'depr' && ['immobili', 'veicoli', 'beni'].includes(g)) || (k === 'exp' && T === 'expense') || (['kw', 'cee'].includes(k) && ['income', 'expense'].includes(T)) || (k === 'bs' && ['asset', 'liability'].includes(T))
         || (k === 'area' && (['income', 'expense'].includes(T) || ['immobili', 'veicoli', 'beni'].includes(g)) && !['rivalutazioni', 'svalutazioni', 'straord_att', 'straord_pass', 'imposte'].includes(g))
-        || (k === 'cur' && ['investimenti', 'crediti'].includes(g)) || (k === 'short' && g === 'debiti_lungo'));
+        || (k === 'cur' && ['investimenti', 'crediti'].includes(g)) || (k === 'liq' && g === 'investimenti') || (k === 'short' && g === 'debiti_lungo'));
     });
     if (['income', 'expense'].includes(T)) {
       const list = T === 'income' ? CEE_INCOME : CEE_EXPENSE;
@@ -1643,6 +1642,7 @@ function accountForm(acc) {
     if (['income', 'expense'].includes(out.type)) out.cee = f.cee.value; else delete out.cee;
     if (!$('[data-show=area]', f).hidden) out.area = f.area.value; else delete out.area;
     if (['investimenti', 'crediti'].includes(group)) out.current = f.current.checked; else delete out.current;
+    if (group === 'investimenti') out.liquid = f.liquid.checked; else delete out.liquid;
     if (group === 'debiti_lungo' && f.short.value.trim() !== '' && !isNaN(parseAmount(f.short.value))) out.shortTerm = toCents(parseAmount(f.short.value)); else delete out.shortTerm;
     if (!out.name) return toast('Inserisci un nome', 'err');
     await persistAccount(out);
