@@ -60,7 +60,7 @@ const CEE_BY_ID = {
   e_casa: 'B7', e_manut: 'B7', e_rist: 'B7', e_automan: 'B7', e_trasp: 'B7', e_salute: 'B7', e_figli: 'B7', e_sport: 'B7',
   e_svago: 'B7', e_abbon: 'B7', e_viaggi: 'B7', e_assic: 'B7', e_comm: 'B7',
   e_affitto: 'B8', e_pers: 'B9', amm: 'B10', e_tasse: 'B14', e_regali: 'B14', e_altro: 'B14', e_sopr: 'B14', e_donaz: 'B14',
-  e_intp: 'C17', e_minus: 'C17', e_sval: 'D19', e_irpef: 'E20', pf_comm: 'C17', pf_rit: 'E20',
+  e_intp: 'C17', e_minus: 'C17', e_sval: 'D19', e_irpef: 'E20', pf_comm: 'C17', pf_rit: 'E20', pf_imp: 'E20',
 };
 const CEE_BY_GROUP = { ricavi: 'A5', proventi_fin: 'C16', rivalutazioni: 'D18', straord_att: 'A5', costi: 'B7', ammortamenti: 'B10', oneri_fin: 'C17', svalutazioni: 'D19', straord_pass: 'B14', imposte: 'E20' };
 export const ceeOf = (a) => (a.cee && CEE[a.cee] ? a.cee : CEE_BY_ID[a.id] || CEE_BY_GROUP[a.group]);
@@ -103,6 +103,9 @@ export const VIRTUAL_ACCOUNTS = [
   // Conti alimentati da The Portfolio (vedi Ledger._portfolio).
   { id: 'pf_comm', code: '6140', name: 'Commissioni e costi del broker', type: 'expense', group: 'oneri_fin', area: 'patr', virtual: true },
   { id: 'pf_rit', code: '6420', name: 'Ritenute estere sui dividendi', type: 'expense', group: 'imposte', virtual: true },
+  { id: 'pf_imp', code: '6430', name: 'Imposte su plusvalenze e dividendi', type: 'expense', group: 'imposte', virtual: true },
+  { id: 'pf_tax', code: '2290', name: 'Debiti tributari su titoli', type: 'liability', group: 'debiti_breve', virtual: true },
+  { id: 'pf_pn', code: '3110', name: 'Imposte su titoli maturate prima dell\'apertura', type: 'equity', group: 'patrimonio', virtual: true },
   { id: 'pf_ris', code: '3200', name: 'Riserva di valutazione titoli', type: 'equity', group: 'riserve', virtual: true },
 ];
 
@@ -303,6 +306,23 @@ export class Ledger {
       res.push({ date, acc: A, amt: cents, entry, virtual: true, kind: 'portfolio' });
       res.push({ date, acc, amt: -cents, entry, virtual: true, kind: 'portfolio' });
     };
+    // Imposte italiane sui titoli: maturano con vendite e dividendi, sono un debito fino all'F24 dell'anno dopo.
+    const tax = (date, debit, credit, cents, desc, kind = 'tax') => {
+      if (!cents) return;
+      const entry = { id: `pf-${kind}-${date}-${res.length}`, date, desc, source: 'portfolio', lines: [] };
+      res.push({ date, acc: debit, amt: cents, entry, virtual: true, kind: 'portfolio' }, { date, acc: credit, amt: -cents, entry, virtual: true, kind: 'portfolio' });
+    };
+    const taxEv = (f.events || []).filter((e) => e.k === 'tax' && e.d <= asOf && e.y >= yearOf(open));
+    // Quelle dell'anno di apertura maturate prima dei saldi iniziali erano già un debito: riducono il patrimonio iniziale.
+    tax(open, 'pf_pn', 'pf_tax', taxEv.filter((e) => e.d < open).reduce((t, e) => t + toCents(e.amt), 0), 'Imposte su titoli maturate prima dell\'apertura');
+    for (const e of taxEv) if (e.d >= open) tax(e.d, 'pf_imp', 'pf_tax', toCents(e.amt), `Imposta su ${e.t === 'div' ? 'dividendo' : 'plusvalenza'}${e.n ? ' ' + e.n : ''}`);
+    // A fine dell'anno in cui le paghi, la differenza tra stima e F24 passa in conto economico e il debito si chiude.
+    for (const y of [...new Set(taxEv.map((e) => e.y))]) {
+      const end = `${y + 1}-12-31`;
+      if (end > asOf) continue;
+      const paid = real.filter((p) => p.acc === 'pf_tax' && !p.virtual && yearOf(p.date) === y + 1).reduce((t, p) => t + p.amt, 0);
+      if (paid > 0) tax(end, 'pf_imp', 'pf_tax', paid - taxEv.filter((e) => e.y === y).reduce((t, e) => t + toCents(e.amt), 0), `Differenza tra imposta stimata e pagata sui titoli ${y}`);
+    }
     let dep = 0;
     for (const e of f.events || []) {
       if (e.d < open || e.d > asOf) continue;
@@ -319,7 +339,7 @@ export class Ledger {
       else if (e.k === 'dep') dep += toCents(e.amt);
     }
     // Valutazione: l'ultima disponibile entro la data richiesta.
-    const v = (f.vals || []).filter((x) => x.d >= open && x.d <= asOf).pop();
+    const v = this.portfolioValue(asOf);
     if (v) {
       const upTo = (list, pred) => list.filter((p) => p.acc === A && p.date <= v.d && (!pred || pred(p))).reduce((t, p) => t + p.amt, 0);
       const isTransfer = (p) => p.entry.source !== 'apertura' && p.entry.lines && p.entry.lines.length > 1
@@ -366,6 +386,18 @@ export class Ledger {
     return ap ? ap.date : null;
   }
 
+  // Ultima valutazione a prezzi di chiusura entro una data.
+  portfolioValue(asOf) {
+    const f = Ledger.feed, open = f && this.openingDate();
+    return (open && (f.vals || []).filter((x) => x.d >= open && x.d <= asOf).pop()) || null;
+  }
+  // Imposta che pagheresti vendendo tutti i titoli a quella valutazione (in centesimi). Solo per la PFN: è un'ipotesi, non un debito.
+  latentTax(asOf) {
+    const f = Ledger.feed, a = f && f.acc && this.state.accounts.get(f.acc), v = this.portfolioValue(asOf);
+    if (!a || a.deleted || !v || !isLiquidInvestment(a)) return 0;
+    return toCents(v.lat != null ? v.lat : Math.max(0, v.sec - v.cost) * 0.26);
+  }
+
   // Situazione del collegamento con The Portfolio a una data (per la pagina Altro e i controlli).
   portfolioStatus(asOf) {
     const f = Ledger.feed;
@@ -381,7 +413,8 @@ export class Ledger {
     const transfers = sum(isTransfer);
     const dep = (f.events || []).filter((e) => e.k === 'dep' && open && e.d >= open && e.d <= asOf).reduce((t, e) => t + toCents(e.amt), 0);
     return { open, val: v, book: this.balanceOf(A, asOf), div: pf('div'), rit: -pf('rit'), sale: pf('sale'), fee: -(pf('fee') + pf('fx')), int: pf('int'),
-      riserva: pf('val'), transfers, dep, pending: dep - transfers };
+      riserva: pf('val'), transfers, dep, pending: dep - transfers,
+      imposte: sum((p) => p.kind === 'portfolio' && p.acc === 'pf_imp'), debitoTax: -this.balanceOf('pf_tax', asOf), latente: this.latentTax(asOf) };
   }
 
   _depreciation(acc, asOf, realPostings) {
@@ -634,15 +667,16 @@ export class Ledger {
     const invCorr = sum(corrente.filter((r) => r.acc.group === 'investimenti'));
     const invLiq = sum([...corrente, ...nonCorrente].filter((r) => isLiquidInvestment(r.acc)));
     const debitiFin = totBreve + totLungo;
+    const tasseVendita = Math.min(invLiq, this.latentTax(asOf));
     return {
       asOf, corrente, nonCorrente, breve, lungo, pn: sp.pn,
       totCorr, totNonCorr, totAttivo: totCorr + totNonCorr, totBreve, totLungo, totPassivo: totBreve + totLungo,
       ccn: totCorr - totBreve,
       margineStruttura: sp.pn.totale - totNonCorr,
-      pfn: liquidita + invLiq - debitiFin, // positiva = cassa netta, negativa = debito netto
+      pfn: liquidita + invLiq - tasseVendita - debitiFin, // positiva = cassa netta, negativa = debito netto
       // Debito netto per il capitale investito (ROIC, EVA): i titoli restano capitale investito, perché il loro rendimento è nel NOPAT.
       debitoCin: debitiFin - liquidita - invCorr,
-      invCorr, invLiq,
+      invCorr, invLiq, tasseVendita,
       liquidita, quadra: sp.quadra,
     };
   }
@@ -730,8 +764,8 @@ export class Ledger {
         formula: 'Flusso della gestione corrente + Flusso degli investimenti + Interessi pagati', parts: [E('A. Flusso della gestione corrente', cf.op.total), E('B. Flusso degli investimenti', cf.inv.total), E('+ Interessi pagati', interestPaid), E('= FCFF del periodo', fcff)],
         meaning: 'La cassa generata nel periodo, dopo spese e investimenti e prima di pagare i debiti. È preso dal rendiconto finanziario.', good: (v) => v > 0, warn: (v) => v < 0 },
       { area: 'Cassa e debito', key: 'pfn', label: 'PFN', value: s.pfn / 100, fmt: 'eur',
-        formula: 'Liquidità + Titoli vendibili − Debiti finanziari', parts: [E('Liquidità', s.liquidita), E('+ Titoli vendibili, al valore di bilancio', s.invLiq), E('− Passività a breve termine', -s.totBreve), E('− Passività a lungo termine', -s.totLungo), E('= PFN', s.pfn)],
-        meaning: 'Positiva: vendendo i titoli e usando la liquidità ripagheresti tutti i debiti (cassa netta). Negativa, tra parentesi: resterebbe un debito netto. Il fondo pensione non conta, perché non puoi venderlo quando vuoi.', good: (v) => v >= 0 },
+        formula: 'Liquidità + Titoli vendibili al netto delle tasse sulla vendita − Debiti', parts: [E('Liquidità', s.liquidita), E('+ Titoli vendibili, al valore di mercato', s.invLiq), ...(s.tasseVendita ? [E('− Tasse stimate se li vendessi oggi', -s.tasseVendita)] : []), E('− Passività a breve termine', -s.totBreve), E('− Passività a lungo termine', -s.totLungo), E('= PFN', s.pfn)],
+        meaning: 'Positiva: vendendo i titoli, pagate le tasse, e usando la liquidità ripagheresti tutti i debiti (cassa netta). Negativa, tra parentesi: resterebbe un debito netto. Il fondo pensione non conta, perché non puoi venderlo quando vuoi.', good: (v) => v >= 0 },
       { area: 'Cassa e debito', key: 'pfn_breve', label: 'PFN a breve', value: pfnBreve / 100, fmt: 'eur',
         formula: 'Liquidità + Investimenti nell\'attivo corrente − Passività a breve termine', parts: [E('Liquidità', s.liquidita), E('+ Investimenti nell\'attivo corrente', s.invCorr), E('− Passività a breve termine', -s.totBreve), E('= PFN a breve', pfnBreve)],
         meaning: 'Se è positiva, la liquidità copre già tutti i debiti da pagare entro 12 mesi; se è negativa, non basta.', good: (v) => v >= 0, warn: (v) => v < 0 },

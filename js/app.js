@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '2.0.1';
+const VERSION = '2.1.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -106,6 +106,8 @@ const parseAmount = (v) => { const n = toNumber(String(v || '').trim()); return 
 
 function accountOptions(filterFn, selected, { empty = false } = {}) {
   const list = accs().filter(filterFn);
+  // Debito per le imposte sui titoli (da The Portfolio): si può scegliere come categoria dell'F24 che lo paga.
+  if (filterFn !== isPay && (selected === 'pf_tax' || app.ledger.balanceOf('pf_tax', today()))) { const t = app.ledger.account('pf_tax'); if (filterFn === isCostOrAsset || filterFn(t)) list.push(t); }
   const groups = Object.keys(GROUPS).sort((a, b) => Object.keys(TYPES).indexOf(GROUPS[a].type) - Object.keys(TYPES).indexOf(GROUPS[b].type) || GROUPS[a].order - GROUPS[b].order);
   let html = empty ? `<option value="">${typeof empty === 'string' ? esc(empty) : '—'}</option>` : '';
   for (const g of groups) {
@@ -485,6 +487,17 @@ async function enter() {
 }
 
 // ---------------- Collegamento con The Portfolio ----------------
+// Quadratura: dal valore dei titoli in The Portfolio al conto Azioni dello stato patrimoniale.
+function pfCheck(st) {
+  const sec = Math.round(st.val.sec * 100), cash = Math.round(st.val.cash * 100), other = st.book - sec - cash + st.pending;
+  const r = (l, v, c = '') => `<tr class="${c}"><td>${l}</td><td class="num">${eur(v)}</td></tr>`;
+  return `<h3>Quadratura con The Portfolio</h3><table class="mini"><tbody>
+    ${r(`Titoli alla chiusura del ${fdate(st.val.d)}`, sec)}${r('Liquidità su DEGIRO', cash)}
+    ${st.pending ? r('Versamenti non ancora importati dalla banca', -st.pending) : ''}${other ? r('Movimenti dopo quella data', other) : ''}
+    ${r(`${esc(app.ledger.account(Ledger.feed.acc).name)} nello stato patrimoniale`, st.book, 'strong')}</tbody></table>
+    <p class="small muted">The Portfolio mostra in grande i soli titoli, al prezzo del momento: tra una chiusura e l'altra può differire. La riserva di valutazione è già dentro questo valore, quindi non va sommata.</p>
+    ${st.debitoTax || st.latente ? `<table class="mini"><tbody>${st.debitoTax ? r('Imposte su titoli da pagare (debito)', st.debitoTax) : ''}${st.latente ? r('Tasse stimate se vendessi tutto (solo nella PFN)', st.latente) : ''}</tbody></table>` : ''}`;
+}
 function pfSection() {
   const f = app.pf, cfg = app.state.cfg;
   const invAccs = app.ledger.accountsAll().filter((a) => a.group === 'investimenti' && !a.virtual && !a.archived);
@@ -504,13 +517,14 @@ function pfSection() {
       ${st.sale ? `<tr><td>Plus/minusvalenze realizzate</td><td class="num">${n(st.sale)}</td></tr>` : ''}
       ${st.fee ? `<tr><td>Costi del broker</td><td class="num">${n(-st.fee)}</td></tr>` : ''}
       ${st.int ? `<tr><td>Interessi</td><td class="num">${n(st.int)}</td></tr>` : ''}
+      ${st.imposte ? `<tr><td>Imposte maturate su plusvalenze e dividendi</td><td class="num">${n(-st.imposte)}</td></tr>` : ''}
       <tr><td>Riserva di valutazione</td><td class="num">${st.val ? n(st.riserva) : '—'}</td></tr>
-      <tr class="strong"><td>Valore del conto ${esc(app.ledger.account(Ledger.feed.acc).name)}</td><td class="num">${n(st.book)}</td></tr>
     </tbody></table>
-    <p class="small muted">Dal ${fdate(st.open)} (saldi di apertura) a oggi. ${st.val ? `Valore di mercato al ${fdate(st.val.d)}: titoli ${eur(Math.round(st.val.sec * 100))} e liquidità sul conto ${eur(Math.round(st.val.cash * 100))}.` : 'Nessuna valutazione di mercato ancora: apri The Portfolio con i prezzi aggiornati.'}</p>
+    ${st.val ? pfCheck(st) : ''}
+    <p class="small muted">Dal ${fdate(st.open)} (saldi di apertura) a oggi. ${st.val ? '' : 'Nessuna valutazione di mercato ancora: apri The Portfolio con i prezzi aggiornati.'}</p>
     ${st.pending > 50 ? `<p class="small warn-text">Versamenti su DEGIRO non ancora importati dall'estratto conto della banca: ${n(st.pending)}. Il patrimonio è giusto; il conto dei titoli si allinea quando importi la banca.</p>` : ''}`
     : on ? '<p class="small muted">Inserisci prima i saldi di apertura: i dati di The Portfolio entrano dalla loro data.</p>' : ''}
-    <p class="small muted">I dividendi, le plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), i costi del broker e le ritenute vanno nel conto economico; la differenza tra valore di mercato e valore contabile va nella riserva di valutazione del patrimonio netto, così l'EAT non oscilla con la borsa. I versamenti restano quelli importati dalla banca. Non registrare a mano dividendi o valutazioni dei titoli, per non contarli due volte.</p>
+    <p class="small muted">I dividendi, le plusvalenze e minusvalenze realizzate (LIFO, commissioni comprese), i costi del broker, le ritenute e le imposte italiane che maturano vanno nel conto economico (le imposte restano un debito fino all'F24 dell'anno dopo); la differenza tra valore di mercato e valore contabile va nella riserva di valutazione del patrimonio netto, così l'EAT non oscilla con la borsa. I versamenti restano quelli importati dalla banca. Non registrare a mano dividendi o valutazioni dei titoli, per non contarli due volte.</p>
     <div class="actions"><span class="small muted grow">${app.pfChecked ? 'Letti ' + ago(app.pfChecked) + (f.sources.length ? ' · ' + f.sources.join(' e ') : '') : ''}</span><button class="btn" data-pf-refresh>Aggiorna ora</button></div>
   </section>`;
 }
@@ -1354,7 +1368,7 @@ function repSPRicl(el, p, pp) {
     <table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${grp('Patrimonio netto', s.pn.totale, o && o.pn.totale)}
       ${pnRow('Patrimonio iniziale', s.pn.iniziale, o && o.pn.iniziale)}
-      ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('Riserva di valutazione titoli', s.pn.riserve, o && o.pn.riserve) : ''}
+      ${s.pn.riserve || (o && o.pn.riserve) ? pnRow('Riserva di valutazione titoli<div class="small muted thin">Già compresa nel valore delle azioni</div>', s.pn.riserve, o && o.pn.riserve) : ''}
       ${s.pn.precedenti || (o && o.pn.precedenti) ? pnRow('Risultati degli esercizi precedenti', s.pn.precedenti, o && o.pn.precedenti) : ''}
       ${pnRow("EAT dell'esercizio", s.pn.esercizio, o && o.pn.esercizio)}
       ${s.totBreve || (o && o.totBreve) ? grp('Passività a breve termine', s.totBreve, o && o.totBreve) + plainRows('breve') : ''}
@@ -1364,7 +1378,7 @@ function repSPRicl(el, p, pp) {
     <section class="rsec">${repHead('Margini')}<div style="height:8px"></div><table class="rep ${has ? 'cmp' : ''}">${h}<tbody>
       ${margin('Capitale circolante netto', s.ccn, o && o.ccn, 'Attivo corrente meno passività a breve termine')}
       ${margin('Margine di struttura', s.margineStruttura, o && o.margineStruttura, 'Patrimonio netto meno attivo non corrente')}
-      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e titoli vendibili meno debiti finanziari (negativa = debito netto)')}
+      ${margin('Posizione finanziaria netta', s.pfn, o && o.pfn, 'Liquidità e titoli vendibili, tolte le tasse sulla vendita, meno i debiti (negativa = debito netto)')}
     </tbody></table></section>
     ${s.quadra ? `<p class="banner warn">Squadratura di ${eur(s.quadra)}.</p>` : ''}
     <p class="rep-note">Criterio finanziario: è corrente ciò che diventa liquidità, o va pagato, entro 12 mesi. La quota dei mutui in scadenza entro 12 mesi è stimata sulle rate pagate nell'ultimo anno; puoi indicarla tu nel conto del mutuo. Investimenti e crediti si classificano come correnti o non correnti nel singolo conto.</p>`;
@@ -2173,6 +2187,11 @@ function classifyRows(imp, onlyUnset = false) {
     const c = imp.parsed.account === 'bank'
       ? classifyBank(r.t, all, rules)
       : classify(r.t, all, rules, { marketplaceDefault: imp.marketplaceDefault, bankAccount: imp.bank });
+    // F24: se c'è un debito per le imposte sui titoli dell'anno prima, probabilmente è quello che si sta pagando.
+    if (c.acc === 'e_tasse' && /f23|f24|deleghe|entratel/i.test(r.t.desc || '') && !r.t.credit) {
+      const due = -app.ledger.balanceOf('pf_tax', `${yearOf(r.t.date) - 1}-12-31`), left = -app.ledger.balanceOf('pf_tax', r.t.date);
+      if (due > 0 && left > 0 && r.t.amount >= due * 0.5 && r.t.amount <= due * 1.5) Object.assign(c, { acc: 'pf_tax', how: `F24: sembra il pagamento delle imposte sui titoli (stimate ${eur(due)}). Se riguarda altro, cambia categoria`, sure: false });
+    }
     r.acc = c.acc; r.how = c.how; r.sure = c.sure; r.marketplace = !!c.marketplace;
     r.spread = r.acc === 'e_assic' && !r.t.credit;
   }

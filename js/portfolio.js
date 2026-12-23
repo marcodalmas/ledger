@@ -84,7 +84,7 @@ export async function loadPortfolioFeed(store, sync, { remote = true } = {}) {
     let obj;
     try { obj = await decryptJSON(store.key, r.iv, r.ct); } catch { bad++; continue; }
     if (r.id === 'feed:ledger') feed = obj;
-    else if (obj && obj.d) vals.push({ d: obj.d, sec: Number(obj.sec) || 0, cost: Number(obj.cost) || 0, cash: Number(obj.cash) || 0 });
+    else if (obj && obj.d) vals.push({ d: obj.d, sec: Number(obj.sec) || 0, cost: Number(obj.cost) || 0, cash: Number(obj.cash) || 0, lat: obj.lat != null ? Number(obj.lat) || 0 : null });
   }
   if (bad && !feed && !vals.length) error = error || 'I dati di The Portfolio sono cifrati con un\'altra password: aprilo per allinearla.';
   if (!feed && !vals.length) return error ? { events: [], vals: [], at: 0, sources, error } : null;

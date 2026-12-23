@@ -92,6 +92,9 @@ Se usi The Portfolio, il bilancio prende da lì i dati dei titoli, senza inserim
 - **Patrimonio netto**: la differenza tra valore di mercato (titoli + liquidità sul conto del broker) e valore contabile va nella *Riserva di valutazione titoli*, così l'EAT non oscilla con la borsa.
 - **Valutazione a fine giornata**: si usano i prezzi di chiusura dell'ultimo giorno di borsa concluso, pubblicati da The Portfolio quando lo apri.
 - **Versamenti**: restano quelli importati dall'estratto conto della banca (giroconto verso il conto dei titoli). Se un versamento su DEGIRO non è ancora stato importato, Altro lo segnala; il patrimonio resta giusto.
+- **Imposte italiane**: il 26% su plusvalenze (tolte le minusvalenze compensabili) e dividendi, calcolato da The Portfolio, entra tra le imposte quando matura e resta in «Debiti tributari su titoli» fino all'F24 dell'anno dopo. Quando importi quell'F24 l'app propone di chiudere il debito: controlla che riguardi davvero i titoli. A fine anno la differenza tra stima e pagato passa in conto economico. È una stima: l'importo definitivo lo fissa la dichiarazione.
+- **Tasse sulla vendita ipotetica**: quelle che pagheresti vendendo tutto non sono un debito; riducono solo la PFN, in una riga a parte.
+- **Quadratura** (Altro → The Portfolio): titoli alla chiusura + liquidità su DEGIRO − versamenti non ancora importati = conto dei titoli. La riserva di valutazione è già compresa in quel valore e non va sommata.
 
 The Ledger legge e basta: i dati arrivano dall'archivio di The Portfolio sullo stesso dispositivo o dal database (tabella `portfolio_records`). Non registrare a mano dividendi o valutazioni del conto titoli, per non contarli due volte.
 
@@ -162,7 +165,7 @@ Sotto trovi i margini: capitale circolante netto, margine di struttura e posizio
 
 L'EVA usa un costo del capitale proprio del 12%, modificabile in Altro → Preferenze.
 
-**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia. La PFN è liquidità più titoli vendibili (azioni sì, fondo pensione no; si cambia nel singolo conto) meno debiti finanziari. La PFN a breve non conta i titoli, a meno che il conto sia segnato come attivo corrente. PFN positiva = cassa netta, negativa = debito netto.
+**Convenzioni:** il risultato netto del riclassificato si chiama EAT. I valori negativi sono tra parentesi; il punto separa le migliaia. La PFN è liquidità più titoli vendibili, tolte le tasse stimate sulla vendita (azioni sì, fondo pensione no; si cambia nel singolo conto) meno debiti finanziari. La PFN a breve non conta i titoli, a meno che il conto sia segnato come attivo corrente. PFN positiva = cassa netta, negativa = debito netto.
 
 **Aspetto.** Di default l'app è chiara dall'alba al tramonto e scura di notte, con orari calcolati per il centro Italia. In Altro → Aspetto puoi scegliere invece di seguire iPhone/Mac, o un tema sempre chiaro o sempre scuro.
 
