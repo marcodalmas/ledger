@@ -171,6 +171,8 @@ L'EVA usa un costo del capitale proprio del 12%, modificabile in Altro → Prefe
 
 **Aspetto.** Di default l'app è chiara dall'alba al tramonto e scura di notte, con orari calcolati per il centro Italia. In Altro → Aspetto puoi scegliere invece di seguire iPhone/Mac, o un tema sempre chiaro o sempre scuro.
 
+**Testata bloccata.** In ogni pagina la riga del titolo resta in alto mentre si scorre e mostra il nome della pagina; in Bilancio e Indici anche la data, in Bilancio restano fissi anche i nomi dei prospetti. Con il telefono in orizzontale scorre con la pagina.
+
 **Rendiconto finanziario** con il metodo diretto, sui movimenti di conti e contanti, diviso in gestione corrente, investimenti e finanziamenti.
 
 

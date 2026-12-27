@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -587,9 +587,9 @@ const TABS = [
 function renderMain() {
   shell(`<header class="top"><div class="mast">
       <button id="sync-pill" class="sync local"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.6 4.2 4.2 0 0 0 7 18z"/></svg></button>
-      <div class="name">The Ledger</div>
-      <button id="lockbtn" aria-label="Blocca" title="Blocca"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></button></div>
-      <div class="dateline" id="dateline"><span>${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</span><span class="st" id="sync-txt"></span></div></header>
+      <div class="name"><span class="nm">The Ledger</span><span class="pg" aria-hidden="true"></span></div>
+      <button id="lockbtn" aria-label="Blocca" title="Blocca"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></button></div></header>
+    <div class="dateline" id="dateline"><span>${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</span><span class="st" id="sync-txt"></span></div>
     <nav class="tabs">${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}</nav>
     <main id="view"></main>`);
   $('.tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { app.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
@@ -597,6 +597,28 @@ function renderMain() {
   $('#sync-pill').onclick = () => { if (app.sync.loggedIn) runSync(true); else { app.tab = 'altro'; render(); } };
   render();
 }
+
+// ---------------- Testata bloccata ----------------
+// La riga del titolo resta in alto mentre si scorre; quando il titolo della pagina (o la scelta del periodo) esce,
+// il suo nome prende il posto di «The Ledger». In Bilancio restano fissi anche i nomi dei prospetti.
+function paintHeader() {
+  const bar = $('header.top'), root = document.documentElement;
+  if (!bar) { root.style.removeProperty('--hb'); return; }
+  const cs = getComputedStyle(bar), pinned = cs.position === 'sticky', hb = pinned ? bar.offsetHeight + parseFloat(cs.top) : 0;
+  root.style.setProperty('--hb', `${hb}px`);
+  const period = $('#view > .pbar'), ref = period || $('#view > .pt'), pg = $('.pg', bar);
+  const text = period ? `${TABS.find((t) => t[0] === app.tab)[1]} al ${fdate(periodFor(app.year).to)}` : ref ? ref.textContent : '';
+  if (pg.textContent !== text) pg.textContent = text;
+  const seg = $('#view > .seg.wide'), under = pinned && !!seg && window.scrollY > 0 && seg.getBoundingClientRect().top <= hb + 1;
+  bar.classList.toggle('stuck', pinned && window.scrollY > 8);
+  bar.classList.toggle('named', pinned && !!ref && ref.getBoundingClientRect().bottom < hb + 4);
+  bar.classList.toggle('under', under);
+  if (seg) seg.classList.toggle('stuck', under);
+}
+window.addEventListener('scroll', paintHeader, { passive: true });
+window.addEventListener('resize', paintHeader);
+let paintQueued = false;
+new MutationObserver(() => { if (!paintQueued) { paintQueued = true; requestAnimationFrame(() => { paintQueued = false; paintHeader(); }); } }).observe($('#root'), { childList: true, subtree: true });
 
 function render() {
   if (!app.ledger) return;
@@ -1133,7 +1155,12 @@ function viewBilancio(v) {
     ${ic ? `<button class="inv-line ${ic.investibile < 0 ? 'neg' : ''}" id="invline"><span>Liquidità disponibile per investimenti finanziari</span><b>${eur(ic.investibile)}</b>${ICON_INFO}</button>` : ''}
     <section id="rep" class="report"></section>`;
   bind();
-  $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (b) { app.report = b.dataset.r; viewBilancio(v); } };
+  $('.seg.wide').onclick = (e) => { const b = e.target.closest('[data-r]'); if (!b) return;
+    const fixed = $('.seg.wide').classList.contains('stuck');
+    app.report = b.dataset.r; viewBilancio(v);
+    // Se i nomi dei prospetti erano bloccati, il nuovo prospetto parte dall'inizio, appena sotto.
+    if (fixed) { paintHeader(); window.scrollTo(0, $('#rhero').getBoundingClientRect().top + window.scrollY - $('header.top').getBoundingClientRect().bottom - $('.seg.wide').offsetHeight); }
+  };
   if ($('#invline')) $('#invline').onclick = () => {
     const r = app.ledger.ratios(p.from, p.to, { ke: (app.state.cfg.ke ?? 12) / 100, scorta }).find((x) => x.key === 'investibile');
     if (r) howModal(r, null, p, null);

@@ -13,6 +13,8 @@
   --serif: 'Newsreader', Georgia, 'Times New Roman', serif;
   --sans: 'Libre Franklin', -apple-system, 'Helvetica Neue', Arial, sans-serif;
   --tabh: 58px; --gut: 20px;
+  /* iOS sfoca una fascia sotto l'orologio: come in The Portfolio, il titolo parte dopo. Senza area dell'orologio bastano 8 punti. */
+  --safe-t: env(safe-area-inset-top, 0px); --gap-t: max(8px, min(var(--safe-t) * 10, 34px));
 }
 /* Tema scuro: scelto dall'app (alba/tramonto, sempre scuro) oppure dal sistema se non c'è scelta. */
 :root[data-theme=dark] {
@@ -32,7 +34,7 @@
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+html { -webkit-text-size-adjust: 100%; background: var(--bg); scroll-padding-top: calc(var(--hb, 0px) + 8px); }
 body {
   margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(--sans); -webkit-font-smoothing: antialiased;
   transition: background-color .8s ease, color .8s ease;
@@ -54,7 +56,17 @@ p { margin: .4rem 0 .8rem; text-wrap: pretty; }
 [hidden] { display: none !important; }
 
 /* ---------- Struttura ---------- */
-header.top { max-width: 980px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 8px) var(--gut) 0; }
+/* Testata bloccata: scorrendo sale di pochi punti e il titolo si rimpicciolisce, senza cambiare altezza alla pagina. */
+header.top { max-width: 980px; margin: 0 auto; padding: calc(var(--safe-t) + var(--gap-t)) var(--gut) 0; position: sticky; top: calc(-1 * min(var(--gap-t), 16px)); z-index: 12; background: var(--bg); transition: background-color .8s ease; }
+header.top::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--line); opacity: 0; transition: opacity .18s; }
+header.top.stuck::after { opacity: 1; } header.top.under::after { opacity: 0; transition: none; }
+.mast .name { display: grid; align-items: center; min-width: 0; } .mast .name span { grid-area: 1 / 1; min-width: 0; transition: transform .18s ease-out, opacity .18s; }
+.mast .pg { font-size: 19px; font-weight: 600; letter-spacing: -.01em; opacity: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: lining-nums tabular-nums; }
+header.top.stuck .nm { transform: scale(.66); } header.top.named .nm { opacity: 0; } header.top.named .pg { opacity: 1; }
+#view > .seg.wide { position: sticky; top: var(--hb, 0px); z-index: 11; background: var(--bg); margin-left: calc(-1 * var(--gut)); margin-right: calc(-1 * var(--gut)); padding: 0 var(--gut); transition: background-color .8s ease; }
+#view > .seg.wide.stuck { border-bottom: 1px solid var(--line); margin-bottom: -1px; }
+/* Telefono in orizzontale: lo schermo è basso, la testata scorre con la pagina. */
+@media (max-height: 480px) { header.top, #view > .seg.wide { position: static; } }
 .mast { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; min-height: 56px; }
 .mast .name { text-align: center; font-family: var(--serif); font-size: 35px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
 .mast button { position: relative; width: 44px; height: 44px; padding: 0; border: 0; background: none; display: grid; place-items: center; cursor: pointer; border-radius: 50%; }
@@ -63,7 +75,7 @@ header.top { max-width: 980px; margin: 0 auto; padding: calc(env(safe-area-inset
 .mast svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .sync::after { content: ''; position: absolute; right: 7px; bottom: 9px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--bg); box-sizing: content-box; background: var(--edge); }
 .sync.ok::after { background: var(--in); } .sync.err::after { background: var(--out); } .sync.busy::after { background: var(--cost); }
-.dateline { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dateline { max-width: calc(980px - 2 * var(--gut)); margin: 0 max(var(--gut), calc((100% - 980px) / 2 + var(--gut))); display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dateline span:first-child::first-letter { text-transform: uppercase; }
 .dateline .st { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 main#view { max-width: 980px; margin: 0 auto; padding: 0 var(--gut); }
