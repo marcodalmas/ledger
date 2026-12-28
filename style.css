@@ -60,7 +60,7 @@ p { margin: .4rem 0 .8rem; text-wrap: pretty; }
 header.top { max-width: 980px; margin: 0 auto; padding: calc(var(--safe-t) + var(--gap-t)) var(--gut) 0; position: sticky; top: calc(-1 * min(var(--gap-t), 16px)); z-index: 12; background: var(--bg); transition: background-color .8s ease; }
 header.top::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--line); opacity: 0; transition: opacity .18s; }
 header.top.stuck::after { opacity: 1; } header.top.under::after { opacity: 0; transition: none; }
-.mast .name { display: grid; align-items: center; min-width: 0; } .mast .name span { grid-area: 1 / 1; min-width: 0; transition: transform .18s ease-out, opacity .18s; }
+.mast .name { display: grid; align-items: center; min-width: 0; } .mast .nm, .mast .pg { grid-area: 1 / 1; min-width: 0; transition: transform .18s ease-out, opacity .18s; }
 .mast .pg { font-size: 19px; font-weight: 600; letter-spacing: -.01em; opacity: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: lining-nums tabular-nums; }
 header.top.stuck .nm { transform: scale(.66); } header.top.named .nm { opacity: 0; } header.top.named .pg { opacity: 1; }
 #view > .seg.wide { position: sticky; top: var(--hb, 0px); z-index: 11; background: var(--bg); margin-left: calc(-1 * var(--gut)); margin-right: calc(-1 * var(--gut)); padding: 0 var(--gut); transition: background-color .8s ease; }
@@ -86,15 +86,24 @@ nav.tabs {
 }
 nav.tabs button { position: relative; border: 0; background: none; color: var(--muted); font-size: 11px; letter-spacing: -.01em; white-space: nowrap; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: pointer; padding: 0; }
 nav.tabs svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.side-brand, .side-foot, .mast .brand-wide { display: none; }
 nav.tabs button.on { color: var(--ink); font-weight: 700; }
 nav.tabs button.on::before { content: ''; position: absolute; top: -1px; left: 12%; right: 12%; height: 3px; background: var(--ink); }
 @media (min-width: 900px) {
   :root { --gut: 40px; }
-  body { padding-left: 208px; padding-bottom: 60px; }
-  nav.tabs { top: 0; right: auto; width: 208px; height: auto; display: flex; flex-direction: column; padding: 108px 18px 0; border-top: 0; border-right: 1px solid var(--line); }
-  nav.tabs button { flex-direction: row; justify-content: flex-start; gap: 12px; min-height: 48px; padding: 0 12px; font-size: 15.5px; color: var(--ink2); letter-spacing: 0; }
-  nav.tabs button.on::before { top: 6px; bottom: 6px; left: 0; right: auto; width: 3px; height: auto; }
-  .mast .name { font-size: 42px; } .mast { min-height: 76px; }
+  /* Colonna a sinistra con la stessa struttura di The Portfolio: nome dell'app, sezioni, stato in fondo. */
+  body { padding-left: 232px; padding-bottom: 60px; }
+  nav.tabs { top: 0; right: auto; width: 232px; height: auto; display: flex; flex-direction: column; padding: 28px 18px; border-top: 0; border-right: 1px solid var(--line); overflow-y: auto; }
+  .side-brand { display: block; flex: none; margin-bottom: 26px; padding: 0 10px; font-family: var(--serif); font-size: 29px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  nav.tabs button { flex: none; flex-direction: row; justify-content: flex-start; gap: 12px; padding: 12px 10px 12px 13px; font-size: 15.5px; line-height: 1.45; color: var(--ink2); letter-spacing: 0; } nav.tabs button:hover { color: var(--ink); }
+  nav.tabs button.on::before { top: 0; bottom: 0; left: 0; right: auto; width: 3px; height: auto; }
+  .side-foot { display: block; flex: none; margin: 28px 10px 0; font-size: 13px; line-height: 1.55; color: var(--muted); }
+  /* Il nome dell'app è nella colonna: nella testata resta la data, con i pulsanti a destra. */
+  header.top { top: calc(-1 * max(14px, min(var(--gap-t), 16px))); padding-top: max(26px, calc(var(--safe-t) + var(--gap-t))); } header.top::after { display: none; } header.top.stuck .nm { transform: none; }
+  .mast { grid-template-columns: 1fr auto auto; padding-bottom: 8px; border-bottom: 1px solid var(--ink); } .mast .name { text-align: left; } .mast .nm-app { display: none; } .mast .pg { font-size: 22px; }
+  .mast .brand-wide { display: block; font-family: var(--sans); font-size: 15px; font-weight: 400; letter-spacing: 0; line-height: 1.45; color: var(--ink2); }
+  .mast > .sync { order: 2; margin: 0; } .mast > :last-child { order: 3; margin: 0; }
+  .dateline { display: none; } #view > .pbar { border-top: 0; }
 }
 
 /* ---------- Testata di una sezione ---------- */

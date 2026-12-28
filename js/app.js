@@ -13,7 +13,7 @@ import { readPdfLines, isAmex, parseAmex, isAmexXlsx, parseAmexXlsx, txnBaseKey,
 import { readXlsx } from './xlsx.js';
 import { readXls } from './xls.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -188,7 +188,7 @@ function renderStatus() {
   el.className = 'sync ' + cls;
   el.setAttribute('aria-label', label);
   el.title = app.syncStatus.msg || label;
-  if ($('#sync-txt')) $('#sync-txt').textContent = label;
+  for (const x of [$('#sync-txt'), $('#side-sync')]) if (x) x.textContent = label;
 }
 function ago(ts) {
   const m = Math.round((Date.now() - ts) / 60000);
@@ -587,10 +587,10 @@ const TABS = [
 function renderMain() {
   shell(`<header class="top"><div class="mast">
       <button id="sync-pill" class="sync local"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.6 4.2 4.2 0 0 0 7 18z"/></svg></button>
-      <div class="name"><span class="nm">The Ledger</span><span class="pg" aria-hidden="true"></span></div>
+      <div class="name"><span class="nm"><span class="nm-app">The Ledger</span><span class="brand-wide" data-day="full"></span></span><span class="pg" aria-hidden="true"></span></div>
       <button id="lockbtn" aria-label="Blocca" title="Blocca"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></button></div></header>
-    <div class="dateline" id="dateline"><span>${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</span><span class="st" id="sync-txt"></span></div>
-    <nav class="tabs">${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}</nav>
+    <div class="dateline" id="dateline"><span data-day></span><span class="st" id="sync-txt"></span></div>
+    <nav class="tabs" aria-label="Sezioni"><span class="side-brand">The Ledger</span>${TABS.map(([id, label, icon]) => `<button data-tab="${id}" class="${app.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join('')}<div class="side-foot"><span id="side-sync"></span><br><span id="side-last"></span></div></nav>
     <main id="view"></main>`);
   $('.tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { app.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
   $('#lockbtn').onclick = lockApp;
@@ -624,6 +624,9 @@ function render() {
   if (!app.ledger) return;
   if (!$('#view')) return renderMain();
   $$('.tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === app.tab));
+  $$('[data-day]').forEach((x) => { const d = new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', ...(x.dataset.day ? { year: 'numeric' } : {}) }); x.textContent = d[0].toUpperCase() + d.slice(1); });
+  const lastE = app.ledger.entriesSorted().filter((e) => e.source !== 'apertura' && e.date <= today()).pop();
+  $('#side-last').innerHTML = lastE ? `Ultimo movimento: <span class="nb">${new Date(lastE.date + 'T12:00:00').toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : '';
   $('#dateline').hidden = ['bilancio', 'indici'].includes(app.tab); // lì al suo posto c'è la scelta del periodo
   // Nuovo contenitore a ogni cambio di vista: elimina i gestori di eventi precedenti.
   const old = $('#view');
